@@ -10,7 +10,7 @@ import { PDFDocument, rgb, StandardFonts, PDFFont, PDFPage } from 'npm:pdf-lib@1
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
 import JSZip from 'npm:jszip@3.10.1';
 import * as XLSX from 'npm:xlsx@0.18.5';
-import { fetchAll, TaskStatusFilter, parseCodes } from './tasks.ts';
+import { fetchAll, TaskStatusFilter, parseCodes, upH } from './tasks.ts';
 
 /** a munkalap fejlécében a cég neve (a papír-mintán is ez áll) */
 const COMPANY = 'TITAN CORE HOME KFT.';
@@ -129,7 +129,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null).in('id', c)),
     fetchAll(() => supabase.from('sites').select('id, name, address')),
     fetchAll(() => supabase.from('workers').select('id, name')),
-    inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items').is('deleted_at', null).in('task_id', c)),
+    inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items, bill_hours, bill_callouts').is('deleted_at', null).in('task_id', c)),
     inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
     inChunks((c) => supabase.from('task_materials').select('id, task_id, worker_id, amount, note, quantity, unit, created_at').is('deleted_at', null).in('task_id', c)),
     fetchAll(() => supabase.from('task_material_pricing').select('id, material_id, resale_net').is('deleted_at', null)),
@@ -195,7 +195,8 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     // elszámolás-Excel „Munkaóra” sora (tasks.ts startedHours), hogy a két szám egyezzen
     const perWorkerDay = new Map<string, number>();
     for (const s of ses) { const k = `${s.worker_id}|${budDay(s.started_at)}`; perWorkerDay.set(k, (perWorkerDay.get(k) ?? 0) + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000); }
-    const hours = ov?.hours ?? (declared.length ? declared.reduce((a: number, b: number) => a + b, 0) : [...perWorkerDay.values()].reduce((a, h) => a + (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0), 0));
+    // a lapon sincs tört óra: az Excelből jövő és a készre jelentéskor megadott szám is felfelé kerekítve (11,34 → 12)
+    const hours = ov?.hours != null ? upH(ov.hours) : (declared.length ? declared.reduce((a: number, b: number) => a + upH(b), 0) : [...perWorkerDay.values()].reduce((a, h) => a + upH(h), 0));
     // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám
     const callouts = ov ? Number(ov.callouts ?? 0) : ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
     // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás

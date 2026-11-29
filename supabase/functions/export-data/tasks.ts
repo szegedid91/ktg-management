@@ -9,6 +9,8 @@ import JSZip from 'npm:jszip@3.10.1';
 
 const hd = (d: string | null) => (d ? d.slice(0, 10).replace(/-/g, '.') + '.' : '');
 const r2 = (n: number) => Math.round(n * 100) / 100;
+/** az ügyfél felé minden megkezdett óra teljes óra (11,34 → 12) — Daniel szabálya, tört óra nem kerül az elszámolásba */
+export const upH = (h: number) => (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0);
 const STATUS: Record<string, string> = { assigned: 'kiadva', acknowledged: 'folyamatban', done: 'kész', failed: 'nem sikerült', cancelled: 'visszavonva' };
 
 export type TaskStatusFilter = 'all' | 'open' | 'done' | 'failed';
@@ -295,7 +297,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     'Munkaóra': r.hours, 'Munkabér (Ft)': r.wage, 'Kiszállás (Ft)': r.callout, 'Anyagköltség (Ft)': r.matCost, 'Összes költség (Ft)': r.cost,
     'Anyag továbbszámlázva (Ft)': r.first ? r.matResale : '', 'Kiszámlázott (Ft)': r.invoice ?? '', 'Haszon (Ft)': r.profit ?? '',
     'Kiadva': r.created, 'Elkészült': r.done, 'Miért tartott ennyi ideig': r.doneNote,
-    'Ügyfélnek: munkaóra': r.billHours ?? r.startedHours, 'Ügyfélnek: kiszállás (alkalom)': r.billCallouts ?? r.calloutCount,
+    'Ügyfélnek: munkaóra': upH(r.billHours ?? r.startedHours), 'Ügyfélnek: kiszállás (alkalom)': r.billCallouts ?? r.calloutCount,
     'Munkavállaló megadta': r.billHours != null ? 'igen' : 'nem',
     'Tételes bontás': r.billItems.map((x) => `${x.label}: ${String(x.hours).replace('.', ',')} óra`).join('; '),
   }));
@@ -306,7 +308,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     'Munkaóra': r2(sum((r) => r.hours)), 'Munkabér (Ft)': sum((r) => r.wage), 'Kiszállás (Ft)': sum((r) => r.callout),
     'Anyagköltség (Ft)': sum((r) => r.matCost), 'Összes költség (Ft)': sum((r) => r.cost), 'Anyag továbbszámlázva (Ft)': sum((r) => r.matResale),
     'Kiszámlázott (Ft)': sum((r) => r.invoice ?? 0), 'Haszon (Ft)': sum((r) => r.profit ?? 0), 'Kiadva': '', 'Elkészült': '', 'Miért tartott ennyi ideig': '',
-    'Ügyfélnek: munkaóra': sum((r) => r.billHours ?? r.startedHours), 'Ügyfélnek: kiszállás (alkalom)': sum((r) => r.billCallouts ?? r.calloutCount),
+    'Ügyfélnek: munkaóra': sum((r) => upH(r.billHours ?? r.startedHours)), 'Ügyfélnek: kiszállás (alkalom)': sum((r) => r.billCallouts ?? r.calloutCount),
     'Munkavállaló megadta': '', 'Tételes bontás': '',
   });
 
@@ -381,7 +383,9 @@ function settlementSheet(groups: any[][], hourly: number, callout: number, resal
     const t = rs[0];
     // az ügyfél felé a megkezdett órák mennek (minden megkezdett óra teljes óra)
     // ha a munkavállaló a készre jelentéskor jóváhagyta (vagy a vezető beállította) a számokat, azok mennek
-    const hours = rs.reduce((a, r) => a + (r.billHours ?? r.startedHours ?? Math.ceil(r.hours)), 0);
+    // Daniel szabálya: az ügyfél felé NINCS tört óra — minden megkezdett óra teljes óra (11,34 → 12), a készre
+    // jelentéskor megadott szám is felfelé kerekítve
+    const hours = rs.reduce((a, r) => a + upH(r.billHours ?? r.startedHours ?? r.hours), 0);
     const calloutN = rs.reduce((a, r) => a + (r.billCallouts ?? r.calloutCount), 0);
     // tételes bontás (több külön munka egy sorszám alatt): azonos tételek óráit összeadjuk
     const itemHours = new Map<string, number>();
