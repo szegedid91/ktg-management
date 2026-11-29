@@ -125,7 +125,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     for (let i = 0; i < ids.length; i += 200) out.push(...await fetchAll(() => build(ids.slice(i, i + 200))));
     return out;
   };
-  const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, notes, profiles] = await Promise.all([
+  const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, notes, profiles, settings] = await Promise.all([
     inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null).in('id', c)),
     fetchAll(() => supabase.from('sites').select('id, name, address')),
     fetchAll(() => supabase.from('workers').select('id, name')),
@@ -135,7 +135,10 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     fetchAll(() => supabase.from('task_material_pricing').select('id, material_id, resale_net').is('deleted_at', null)),
     inChunks((c) => supabase.from('task_notes').select('id, task_id, body, created_by, created_at, visible_to_workers').is('deleted_at', null).in('task_id', c)),
     fetchAll(() => supabase.from('profiles').select('id, worker_id')),
+    supabase.from('app_settings').select('worksheet_worker_name').eq('id', 1).maybeSingle(),
   ]);
+  // a „Munkavégző neve” mezőbe a Beállításokban megadott (cég)név, ha van — minden lapra ugyanaz
+  const sheetWorkerName = String(settings?.data?.worksheet_worker_name ?? '').trim();
   const order = new Map(ids.map((id, i) => [id, i]));
   const tasks = (tasksRaw as any[]).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   const siteOf = new Map<string, any>((sites ?? []).map((s: any) => [s.id, s]));
@@ -154,6 +157,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     ? (await fetchAll(() => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('worker_id', sesWorkers)
         .gte('started_at', new Date(new Date(sesMin).getTime() - 2 * 86400000).toISOString()).lte('started_at', new Date(new Date(sesMax).getTime() + 2 * 86400000).toISOString()))).filter((x: any) => x.task_id && !order.has(x.task_id))
     : [];
+  const allSes: any[] = [...(sessions ?? []), ...otherSes];
   const otherIds = [...new Set(otherSes.map((x: any) => x.task_id as string))];
   const otherCode = new Map<string, string>();
   for (let i = 0; i < otherIds.length; i += 200) for (const t of await fetchAll(() => supabase.from('worker_tasks').select('id, code').in('id', otherIds.slice(i, i + 200)))) otherCode.set(t.id, String(t.code || '').trim() || t.id.slice(0, 8));
@@ -189,19 +193,24 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const declared = ass.map((a: any) => (a.bill_hours != null ? Number(a.bill_hours) : null)).filter((x: number | null): x is number => x != null);
     const perDayH = days.map((d) => ses.filter((s: any) => budDay(s.started_at) === d).reduce((a: number, s: any) => a + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000, 0));
     const hours = ov?.hours ?? (declared.length ? declared.reduce((a: number, b: number) => a + b, 0) : perDayH.reduce((a, h) => a + (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0), 0));
-    const callouts = ov?.callouts ?? ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
-    // 0 kiszállásnál az indok: melyik (aznap ugyanott, ugyanattól a munkavállalótól korábban kezdett) feladat viseli a díjat
-    const bearers: string[] = [];
+    // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám
+    const callouts = ov ? Number(ov.callouts ?? 0) : ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
+    // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás
+    // van; különben az app szabálya (az aznap ugyanott, ugyanattól a munkavállalótól elsőként kezdett feladat).
+    const bearers: string[] = []; let bearerFromXlsx = false;
     if (!(callouts > 0)) {
+      const codeOf = (taskId: string) => { const lt = (tasks as any[]).find((x) => x.id === taskId); return lt ? String(lt.code || taskId.slice(0, 8)) : (otherCode.get(taskId) ?? ''); };
       for (const s of ses) {
         const day = budDay(s.started_at);
+        const sameDay = allSes.filter((x: any) => x.task_id !== t.id && x.worker_id === s.worker_id && x.site_id === s.site_id && budDay(x.started_at) === day);
+        const inXlsx = sameDay.filter((x: any) => Number(overrides.get(x.task_id)?.callouts ?? 0) > 0);
+        if (inXlsx.length) { bearerFromXlsx = true; for (const x of inXlsx) { const c = codeOf(x.task_id); if (c && !bearers.includes(c)) bearers.push(c); } continue; }
         const mineFirst = ses.filter((x: any) => x.worker_id === s.worker_id && budDay(x.started_at) === day).map((x: any) => String(x.started_at)).sort()[0];
-        const earlier = otherSes.filter((x: any) => x.worker_id === s.worker_id && x.site_id === s.site_id && budDay(x.started_at) === day && String(x.started_at) < mineFirst)
-          .sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
-        if (earlier) { const c = otherCode.get(earlier.task_id) ?? ''; if (c && !bearers.includes(c)) bearers.push(c); }
+        const earlier = sameDay.filter((x: any) => String(x.started_at) < mineFirst).sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
+        if (earlier) { const c = codeOf(earlier.task_id); if (c && !bearers.includes(c)) bearers.push(c); }
       }
     }
-    const calloutNote = bearers.length ? `A kiszállási díj a(z) ${bearers.join(', ')} munkánál van felszámolva (aznap ugyanott előbb kezdett munka).` : '';
+    const calloutNote = bearers.length ? `A kiszállási díj a(z) ${bearers.join(', ')} munkánál van felszámolva (${bearerFromXlsx ? 'aznap ugyanott végzett munka, az elszámolás szerint' : 'aznap ugyanott előbb kezdett munka'}).` : '';
     // munka vége: ha az Excel órája az irányadó és egy napos a munka, a kezdés + elszámolt óra (mint az Opteamus-munkalapokon)
     const start = ses.length ? ses[0].started_at : null;
     const endIso = ses.length ? (ov?.hours != null && days.length === 1 && hours > 0 ? new Date(new Date(start!).getTime() + hours * 3600000).toISOString() : ses[ses.length - 1].ended_at) : null;
@@ -213,10 +222,10 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     drawSheet(pdf.addPage([595.28, 841.89]), font, bold, {
       code: `${t.code || '—'}${t.priority > 0 ? '   S.O.S' : ''}`,
       date: days.length ? days.map(hd).join(', ') : hd(t.done_at ? budDay(t.done_at) : budDay(t.created_at)),
-      worker: whoIds.map((id) => nameOf.get(id) ?? '?').join(', '),
+      worker: sheetWorkerName || whoIds.map((id) => nameOf.get(id) ?? '?').join(', '),
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
-      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov?.callouts != null ? '0 alkalom' : ''), calloutNote,
+      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov ? '0 alkalom' : ''), calloutNote,
       perDay: days.length > 1 ? days.map((d) => { const ds = ses.filter((s: any) => budDay(s.started_at) === d); return `${hd(d)} ${hm(ds[0].started_at)}–${hm(ds[ds.length - 1].ended_at)}`; }).join('; ') : '',
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {

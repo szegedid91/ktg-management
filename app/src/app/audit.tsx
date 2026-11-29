@@ -47,7 +47,7 @@ const FIELD_LABELS: Record<string, string> = {
   company_callout_fee: 'Céges kiszállási díj', individual_callout_fee: 'Magánszemély kiszállási díj', callout_fee: 'Kiszállási díj',
   individual_hourly_rate: 'Magánszemély órabér', individual_daily_rate: 'Magánszemély napi díj',
   individual_project_rate: 'Magánszemély projektdíj',
-  out_hourly_rate: 'Kimenő órabér', out_daily_rate: 'Kimenő napi díj', out_project_rate: 'Kimenő projektdíj',
+  worksheet_worker_name: 'Munkavégző neve a munkalapon', out_hourly_rate: 'Kimenő órabér', out_daily_rate: 'Kimenő napi díj', out_project_rate: 'Kimenő projektdíj',
   default_vat_rate: 'Alapértelmezett ÁFA (%)',
   notify_comments: 'Komment értesítés', notify_big_expense: 'Nagy költés riasztás',
   notify_weekly: 'Heti összefoglaló', notify_overdue: 'Lejárat értesítés',

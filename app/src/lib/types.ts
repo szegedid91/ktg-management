@@ -50,6 +50,8 @@ export interface AppSettings {
   out_project_rate: number;
   /** kimenő (ügyfélnek számlázott) kiszállási díj alkalmanként — az elszámolás-export alapértelmezése */
   out_callout_fee?: number | null;
+  /** a karbantartási munkalap „Munkavégző neve” mezője (cégnév) — ha ki van töltve, minden lapra ez megy a munkavállaló neve helyett */
+  worksheet_worker_name?: string | null;
   default_vat_rate: number;
   /** alapértelmezett fizetési határidő: napok száma a számlázástól */
   default_payment_days: number;

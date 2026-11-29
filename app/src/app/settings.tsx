@@ -36,11 +36,11 @@ function Section({ icon, title, summary, open, onToggle, children }: {
 }
 
 /** Kis, jobbra igazított szám-mező a díjtáblázat celláihoz. */
-function Cell({ value, onChange, placeholder = '0' }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+function Cell({ value, onChange, placeholder = '0', text = false }: { value: string; onChange: (v: string) => void; placeholder?: string; text?: boolean }) {
   return (
-    <TextInput value={value} onChangeText={onChange} keyboardType="numeric" placeholder={placeholder} placeholderTextColor={C.sub}
+    <TextInput value={value} onChangeText={onChange} keyboardType={text ? 'default' : 'numeric'} placeholder={placeholder} placeholderTextColor={C.sub}
       style={{ flex: 1, minWidth: 0, borderWidth: 1, borderColor: C.border, borderRadius: 8, paddingVertical: 7, paddingHorizontal: 8,
-        fontSize: 14, color: C.text, backgroundColor: C.bg, textAlign: 'right' }} />
+        fontSize: 14, color: C.text, backgroundColor: C.bg, textAlign: text ? 'left' : 'right' }} />
   );
 }
 
@@ -115,6 +115,7 @@ function SettingsInner() {
         out_daily_rate: String(Number(settings.out_daily_rate) || ''),
         out_project_rate: String(Number(settings.out_project_rate) || ''),
         out_callout_fee: settings.out_callout_fee != null ? String(Number(settings.out_callout_fee)) : '',
+        worksheet_worker_name: String(settings.worksheet_worker_name ?? ''),
         default_vat_rate: String(Number(settings.default_vat_rate)),
         default_payment_days: String(Number(settings.default_payment_days) || 8),
       });
@@ -156,7 +157,10 @@ function SettingsInner() {
     if (!settings) return;
     updateRow('app_settings', '1' as any, Object.fromEntries(
       // kiszállási díj: üres = nincs megadva (1 óra bére), 0 = nincs díj
-      Object.entries(rates).map(([k, v]) => [k, k.endsWith('_callout_fee') ? (String(v ?? '').trim() === '' ? null : parseAmount(v)) : parseAmount(v)]),
+      Object.entries(rates).map(([k, v]) => [k,
+        // a munkalap neve szöveg (üres = a munkavállaló neve); a kiszállási díj: üres = nincs megadva (1 óra bére), 0 = nincs díj
+        k === 'worksheet_worker_name' ? (String(v ?? '').trim().slice(0, 120) || null)
+          : k.endsWith('_callout_fee') ? (String(v ?? '').trim() === '' ? null : parseAmount(v)) : parseAmount(v)]),
     ));
     notify('Mentve', 'Alapértelmezett díjak frissítve.');
   };
@@ -272,6 +276,11 @@ function SettingsInner() {
           <Text style={{ flex: 2, fontSize: 13, fontWeight: '600', color: C.text }}>Kiszállási díj az ügyfél felé (Ft / alkalom)</Text>
           <Cell value={rates.out_callout_fee ?? ''} onChange={(v) => setRate('out_callout_fee', v)} />
         </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Text style={{ flex: 2, fontSize: 13, fontWeight: '600', color: C.text }}>Munkavégző neve a munkalapon (cégnév)</Text>
+          <Cell text value={rates.worksheet_worker_name ?? ''} onChange={(v) => setRate('worksheet_worker_name', v)} placeholder="üres = a munkavállaló neve" />
+        </View>
+        <Sub style={{ fontSize: 11 }}>Ha ki van töltve, minden karbantartási munkalap „Munkavégző neve” mezőjébe ez kerül a munkavállaló neve helyett.</Sub>
 
         <Text style={{ fontSize: 14, fontWeight: '800', color: C.text, marginTop: 6 }}>Egyéb</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
