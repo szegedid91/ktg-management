@@ -248,7 +248,20 @@ interface SheetData { code: string; date: string; worker: string; site: string; 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
 export function parseSettlementXlsx(base64: string): { sheet: string; code: string; hours: number | null; callouts: number | null; mats: { name: string; qty: string; unit: string; price: string }[] }[] {
-  const wb = XLSX.read(base64, { type: 'base64' });
+  return parseSettlementWorkbook(XLSX.read(base64, { type: 'base64' }));
+}
+/** lapónként egy külön xlsx (base64) — a több hetes elszámolás-Excel hetekre bontva (a mappákba a hét Excelje kerül) */
+function splitWorkbook(wb: XLSX.WorkBook): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const name of wb.SheetNames) {
+    const nb = XLSX.utils.book_new();
+    (nb as any).Workbook = { CalcPr: { fullCalcOnLoad: true } };
+    XLSX.utils.book_append_sheet(nb, wb.Sheets[name], name);
+    out.set(name, XLSX.write(nb, { type: 'base64', bookType: 'xlsx' }) as string);
+  }
+  return out;
+}
+export function parseSettlementWorkbook(wb: XLSX.WorkBook): ReturnType<typeof parseSettlementXlsx> {
   const out: ReturnType<typeof parseSettlementXlsx> = [];
   for (const name of wb.SheetNames) {
     const rows: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
@@ -275,8 +288,8 @@ export function parseSettlementXlsx(base64: string): { sheet: string; code: stri
 /** Munkalapok a visszatöltött (javított) elszámolás-Excelből: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum,
  *  a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Több lapnál (hetenként) a ZIP-ben lapónként mappa. */
 export async function exportWorksheetsFromXlsx(supabase: any, base64: string, filename: string, json: (b: unknown, s?: number) => Response, planOnly = false) {
-  let blocks: ReturnType<typeof parseSettlementXlsx>;
-  try { blocks = parseSettlementXlsx(base64); } catch (e) { console.warn('worksheet xlsx', e); return json({ error: 'Az Excel nem olvasható. Az elszámolás-exportból letöltött (és javított) fájlt töltsd fel.' }, 400); }
+  let blocks: ReturnType<typeof parseSettlementXlsx>; let wb: XLSX.WorkBook;
+  try { wb = XLSX.read(base64, { type: 'base64' }); blocks = parseSettlementWorkbook(wb); } catch (e) { console.warn('worksheet xlsx', e); return json({ error: 'Az Excel nem olvasható. Az elszámolás-exportból letöltött (és javított) fájlt töltsd fel.' }, 400); }
   if (!blocks.length) return json({ error: 'Az Excelben nincs „Munka sorszáma:” tömb — az elszámolás-exportból letöltött (és javított) fájlt töltsd fel.' }, 400);
   const codes = [...new Set(blocks.map((b) => b.code.toLowerCase()))];
   const tasksAll: any[] = [];
@@ -296,8 +309,11 @@ export async function exportWorksheetsFromXlsx(supabase: any, base64: string, fi
   const sheets = [...new Set(plan.map((p) => p.sheet))];
   if (plan.length === 0) return json({ error: `Az Excel sorszámaihoz nincs feladat az appban: ${missing.join(', ')}` }, 404);
   if (planOnly) {
-    // terv az appnak: lapónként (hetenként) a feladatok és az Excelből jövő felülírások — a PDF-eket az app darabonként kéri
-    return json({ missing, filename: `munkalapok_${stem}.zip`, groups: sheets.map((sh) => ({ key: safe(sh), items: plan.filter((p) => p.sheet === sh).map((p) => ({ task_id: p.taskId, ...overrides.get(p.taskId) })) })) });
+    // terv az appnak: lapónként (hetenként) a feladatok és az Excelből jövő felülírások — a PDF-eket az app darabonként kéri.
+    // Több lapnál lapónként a hét Excelje is (xlsx), hogy a ZIP-ben a hét mappájába az Excel is bekerüljön (egy lapnál az app
+    // a feltöltött fájlt teszi oda változatlanul, a Daniel által javított formázással)
+    const parts = sheets.length > 1 ? splitWorkbook(wb) : new Map<string, string>();
+    return json({ missing, filename: `munkalapok_${stem}.zip`, groups: sheets.map((sh) => ({ key: safe(sh), items: plan.filter((p) => p.sheet === sh).map((p) => ({ task_id: p.taskId, ...overrides.get(p.taskId) })), xlsx: parts.has(sh) ? { name: `elszamolas_${safe(sh)}.xlsx`, base64: parts.get(sh) } : null })) });
   }
   // régebbi app: feladatonként PDF, lapónként mappa (legfeljebb 20 feladat — a szerver CPU-kerete)
   const docs = await buildWorksheets(supabase, plan.slice(0, 20).map((p) => ({ key: p.taskId, taskIds: [p.taskId] })), null, overrides);

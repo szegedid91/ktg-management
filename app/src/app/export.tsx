@@ -62,7 +62,9 @@ function ExportScreenInner() {
 
   // munkalapok a javított elszámolás-Excelből: a letöltött Excel javítva visszatöltve → a munkaóra, kiszállás, anyagok
   // onnan, a dátum / munkavégző / helyszín / idők / megjegyzések az appból
-  // Több Excel is feltölthető egyszerre (pl. a heti fájlok): a ZIP-ben fájlonként mappa, azon belül lapónként.
+  // Több Excel is feltölthető egyszerre (pl. a heti fájlok). A ZIP ugyanúgy épül, mint az elszámolás-letöltés: hetenként
+  // mappa, benne a hét Excelje (egy lapos fájlnál a feltöltött fájl változatlanul, több laposnál a szerver által lapónként
+  // szétszedett Excel) és a feladatok munkalap-PDF-jei (Daniel kérése).
   const worksheetsFromXlsx = async () => {
     const files = await pickFiles('.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     if (!files.length) return;
@@ -79,17 +81,20 @@ function ExportScreenInner() {
         let plan: any;
         try { plan = await callExport({ mode: 'worksheet_xlsx', xlsx_base64: file.base64, filename: file.name, plan_only: true }); }
         catch (e: any) { errors.push(`${file.name}: ${String(e?.message ?? e)}`); continue; }
-        const groups: { key: string; items: any[] }[] = plan.groups ?? [];
+        const groups: { key: string; items: any[]; xlsx?: { name: string; base64: string } | null }[] = plan.groups ?? [];
         if (i === 0) zipName = files.length > 1 ? `munkalapok_${files.length}_excel.zip` : String(plan.filename ?? 'munkalapok.zip');
+        // egy lapos fájl: a mappa a fájl neve, benne a feltöltött Excel; több lapos: fájlonként mappa, azon belül hetenként
+        const fileDir = `${stem(file.name)}/`;
+        if (groups.length === 1 && !groups[0].xlsx) entries.push({ path: fileDir + file.name, bytes: base64ToBytes(file.base64) });
         for (const g of groups) {
+          const dir = groups.length > 1 ? `${fileDir}${g.key}/` : fileDir;
+          if (g.xlsx?.base64) entries.push({ path: dir + g.xlsx.name, bytes: base64ToBytes(g.xlsx.base64) });
           const pdfs = await fetchWorksheetPdfs(g.items, (d, t) => setProgress(`${tag}${g.key}: ${d}/${t}`));
-          const dir = (files.length > 1 ? `${stem(file.name)}/` : '') + (groups.length > 1 ? `${g.key}/` : '');
           for (const p of pdfs) entries.push({ path: dir + p.name, bytes: p.bytes });
         }
         if (Array.isArray(plan.missing)) missing.push(...plan.missing.map(String));
       }
-      if (entries.length === 1) await saveDownload(entries[0].path.split('/').pop()!, 'application/pdf', entries[0].bytes);
-      else if (entries.length > 1) await saveDownload(zipName, 'application/zip', makeZip(entries));
+      if (entries.length > 0) await saveDownload(zipName, 'application/zip', makeZip(entries));
       if (errors.length > 0) notify(errors.length === files.length ? 'Export hiba' : 'Nem minden fájl sikerült', errors.join('\n'));
       if (missing.length > 0) notify('Nem minden sorszámhoz készült munkalap', `${missing.length} sorszámhoz nincs feladat az appban:\n${missing.join(', ')}`);
     } catch (e: any) {
@@ -320,7 +325,7 @@ function ExportScreenInner() {
         <Btn title={busy === 'settlement-xlsx' ? `Készül… ${progress}` : '🧾 Elszámolás Excelbe'} onPress={() => void settlementDownload()} disabled={!!busy} />
         <Sub>Karbantartási munkalap: feladatonként egy A4-es PDF a munkavállalók által rögzített adatokból (kód, dátum, munkavégző, munkaidő, elvégzett munkálatok, felhasznált anyagok, megjegyzések) — ugyanezekkel a szűrőkkel; több feladatnál ZIP-ben.</Sub>
         <Btn title={busy === 'worksheet-pdf' ? `Készül… ${progress}` : '📋 Munkalapok PDF-ben (az app adataiból)'} kind="secondary" onPress={() => void worksheetsDownload()} disabled={!!busy} />
-        <Sub>Ha a letöltött elszámolás-Excelt javítottad (óra, anyag), töltsd vissza, és a munkalapok abból készülnek: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum, a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Egy heti fájl vagy az egész elszámolás Excelje is feltölthető, és egyszerre több fájl is kijelölhető (a ZIP-ben fájlonként mappa).</Sub>
+        <Sub>Ha a letöltött elszámolás-Excelt javítottad (óra, anyag), töltsd vissza, és a munkalapok abból készülnek: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum, a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Egy heti fájl vagy az egész elszámolás Excelje is feltölthető, és egyszerre több fájl is kijelölhető. A letöltés ZIP, ugyanúgy, mint az elszámolásnál: hetenként mappa, benne a hét Excelje és a munkalap-PDF-ek.</Sub>
         <Btn title={busy === 'worksheet-xlsx' ? `Készül… ${progress}` : '📤 Munkalapok a javított Excelből (feltöltés)'} kind="secondary" onPress={() => void worksheetsFromXlsx()} disabled={!!busy} />
       </Card>
     </Screen>
