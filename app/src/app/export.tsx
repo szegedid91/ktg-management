@@ -8,7 +8,7 @@ import { makeZip, base64ToBytes, ZipEntry } from '../lib/zip';
 import { todayISO, ft, weekRangeLabel } from '../lib/format';
 import { Site, Worker, AppSettings } from '../lib/types';
 import { notify, confirmDialog } from '../lib/dialogs';
-import { pickFile } from '../lib/pickfile';
+import { pickFiles } from '../lib/pickfile';
 
 function ExportScreenInner() {
   const sites = useTable<Site>('sites');
@@ -62,22 +62,35 @@ function ExportScreenInner() {
 
   // munkalapok a javított elszámolás-Excelből: a letöltött Excel javítva visszatöltve → a munkaóra, kiszállás, anyagok
   // onnan, a dátum / munkavégző / helyszín / idők / megjegyzések az appból
+  // Több Excel is feltölthető egyszerre (pl. a heti fájlok): a ZIP-ben fájlonként mappa, azon belül lapónként.
   const worksheetsFromXlsx = async () => {
-    const file = await pickFile('.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    if (!file) return;
+    const files = await pickFiles('.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (!files.length) return;
     setBusy('worksheet-xlsx'); setProgress('');
     try {
-      // 1. terv a szervertől (lapónként a feladatok + az Excel felülírásai), 2. PDF-ek darabonként, 3. ZIP itt
-      const plan = await callExport({ mode: 'worksheet_xlsx', xlsx_base64: file.base64, filename: file.name, plan_only: true });
-      const groups: { key: string; items: any[] }[] = plan.groups ?? [];
-      const entries: ZipEntry[] = [];
-      for (const g of groups) {
-        const pdfs = await fetchWorksheetPdfs(g.items, (d, t) => setProgress(`${g.key}: ${d}/${t}`));
-        for (const p of pdfs) entries.push({ path: groups.length > 1 ? `${g.key}/${p.name}` : p.name, bytes: p.bytes });
+      const entries: ZipEntry[] = []; const missing: string[] = []; const errors: string[] = [];
+      let zipName = 'munkalapok.zip';
+      const stem = (n: string) => n.replace(/\.xlsx$/i, '').replace(/[\\/:*?"<>|]+/g, '_').trim();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const tag = files.length > 1 ? `${i + 1}/${files.length}. fájl · ` : '';
+        setProgress(`${tag}terv…`);
+        // 1. terv a szervertől (lapónként a feladatok + az Excel felülírásai), 2. PDF-ek darabonként, 3. ZIP itt
+        let plan: any;
+        try { plan = await callExport({ mode: 'worksheet_xlsx', xlsx_base64: file.base64, filename: file.name, plan_only: true }); }
+        catch (e: any) { errors.push(`${file.name}: ${String(e?.message ?? e)}`); continue; }
+        const groups: { key: string; items: any[] }[] = plan.groups ?? [];
+        if (i === 0) zipName = files.length > 1 ? `munkalapok_${files.length}_excel.zip` : String(plan.filename ?? 'munkalapok.zip');
+        for (const g of groups) {
+          const pdfs = await fetchWorksheetPdfs(g.items, (d, t) => setProgress(`${tag}${g.key}: ${d}/${t}`));
+          const dir = (files.length > 1 ? `${stem(file.name)}/` : '') + (groups.length > 1 ? `${g.key}/` : '');
+          for (const p of pdfs) entries.push({ path: dir + p.name, bytes: p.bytes });
+        }
+        if (Array.isArray(plan.missing)) missing.push(...plan.missing.map(String));
       }
       if (entries.length === 1) await saveDownload(entries[0].path.split('/').pop()!, 'application/pdf', entries[0].bytes);
-      else await saveDownload(String(plan.filename ?? 'munkalapok.zip'), 'application/zip', makeZip(entries));
-      const missing: string[] = Array.isArray(plan.missing) ? plan.missing.map(String) : [];
+      else if (entries.length > 1) await saveDownload(zipName, 'application/zip', makeZip(entries));
+      if (errors.length > 0) notify(errors.length === files.length ? 'Export hiba' : 'Nem minden fájl sikerült', errors.join('\n'));
       if (missing.length > 0) notify('Nem minden sorszámhoz készült munkalap', `${missing.length} sorszámhoz nincs feladat az appban:\n${missing.join(', ')}`);
     } catch (e: any) {
       notify('Export hiba', 'Az exporthoz internetkapcsolat kell.\n' + String(e?.message ?? e));
@@ -307,7 +320,7 @@ function ExportScreenInner() {
         <Btn title={busy === 'settlement-xlsx' ? `Készül… ${progress}` : '🧾 Elszámolás Excelbe'} onPress={() => void settlementDownload()} disabled={!!busy} />
         <Sub>Karbantartási munkalap: feladatonként egy A4-es PDF a munkavállalók által rögzített adatokból (kód, dátum, munkavégző, munkaidő, elvégzett munkálatok, felhasznált anyagok, megjegyzések) — ugyanezekkel a szűrőkkel; több feladatnál ZIP-ben.</Sub>
         <Btn title={busy === 'worksheet-pdf' ? `Készül… ${progress}` : '📋 Munkalapok PDF-ben (az app adataiból)'} kind="secondary" onPress={() => void worksheetsDownload()} disabled={!!busy} />
-        <Sub>Ha a letöltött elszámolás-Excelt javítottad (óra, anyag), töltsd vissza, és a munkalapok abból készülnek: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum, a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Egy heti fájl vagy az egész elszámolás Excelje is feltölthető.</Sub>
+        <Sub>Ha a letöltött elszámolás-Excelt javítottad (óra, anyag), töltsd vissza, és a munkalapok abból készülnek: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum, a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Egy heti fájl vagy az egész elszámolás Excelje is feltölthető, és egyszerre több fájl is kijelölhető (a ZIP-ben fájlonként mappa).</Sub>
         <Btn title={busy === 'worksheet-xlsx' ? `Készül… ${progress}` : '📤 Munkalapok a javított Excelből (feltöltés)'} kind="secondary" onPress={() => void worksheetsFromXlsx()} disabled={!!busy} />
       </Card>
     </Screen>
