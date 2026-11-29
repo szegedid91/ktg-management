@@ -191,8 +191,11 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const ov = overrides.get(t.id);
     // elszámolt munkaóra: az Excelből, különben a készre jelentéskor megadott, különben a mért idő naponként felfelé kerekítve
     const declared = ass.map((a: any) => (a.bill_hours != null ? Number(a.bill_hours) : null)).filter((x: number | null): x is number => x != null);
-    const perDayH = days.map((d) => ses.filter((s: any) => budDay(s.started_at) === d).reduce((a: number, s: any) => a + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000, 0));
-    const hours = ov?.hours ?? (declared.length ? declared.reduce((a: number, b: number) => a + b, 0) : perDayH.reduce((a, h) => a + (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0), 0));
+    // a mért idő MUNKAVÁLLALÓNKÉNT és naponként felfelé kerekítve (minden megkezdett óra teljes óra) — ugyanúgy, mint az
+    // elszámolás-Excel „Munkaóra” sora (tasks.ts startedHours), hogy a két szám egyezzen
+    const perWorkerDay = new Map<string, number>();
+    for (const s of ses) { const k = `${s.worker_id}|${budDay(s.started_at)}`; perWorkerDay.set(k, (perWorkerDay.get(k) ?? 0) + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000); }
+    const hours = ov?.hours ?? (declared.length ? declared.reduce((a: number, b: number) => a + b, 0) : [...perWorkerDay.values()].reduce((a, h) => a + (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0), 0));
     // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám
     const callouts = ov ? Number(ov.callouts ?? 0) : ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
     // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás
