@@ -130,7 +130,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     fetchAll(() => supabase.from('sites').select('id, name, address')),
     fetchAll(() => supabase.from('workers').select('id, name')),
     inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items').is('deleted_at', null).in('task_id', c)),
-    inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
+    inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
     inChunks((c) => supabase.from('task_materials').select('id, task_id, worker_id, amount, note, quantity, unit, created_at').is('deleted_at', null).in('task_id', c)),
     fetchAll(() => supabase.from('task_material_pricing').select('id, material_id, resale_net').is('deleted_at', null)),
     inChunks((c) => supabase.from('task_notes').select('id, task_id, body, created_by, created_at, visible_to_workers').is('deleted_at', null).in('task_id', c)),
@@ -144,6 +144,19 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const workerUser = new Set((profiles ?? []).filter((p: any) => p.worker_id).map((p: any) => p.id));
   const by = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows ?? []) m.set(r.task_id, [...(m.get(r.task_id) ?? []), r]); return m; };
   const assBy = by(assignees), sesBy = by(sessions), matBy = by(materials), noteBy = by(notes);
+  // a kiszállási díj naponta egyszer jár (munkavállaló × helyszín × nap): az aznap ott ELSŐKÉNT kezdett feladaté
+  // (ugyanaz a szabály, mint az elszámolásban — tasks.ts taskShares). Ehhez az érintett munkavállalók aznapi többi
+  // menete is kell (más feladatokon), hogy a 0 kiszállású lapra odaírhassuk, melyik feladatnál van felszámolva.
+  const sesWorkers = [...new Set((sessions ?? []).map((x: any) => x.worker_id as string))];
+  const sesMin = (sessions ?? []).reduce((m: string | null, x: any) => (m == null || x.started_at < m ? x.started_at : m), null as string | null);
+  const sesMax = (sessions ?? []).reduce((m: string | null, x: any) => (m == null || x.started_at > m ? x.started_at : m), null as string | null);
+  const otherSes: any[] = sesWorkers.length && sesMin && sesMax
+    ? (await fetchAll(() => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('worker_id', sesWorkers)
+        .gte('started_at', new Date(new Date(sesMin).getTime() - 2 * 86400000).toISOString()).lte('started_at', new Date(new Date(sesMax).getTime() + 2 * 86400000).toISOString()))).filter((x: any) => x.task_id && !order.has(x.task_id))
+    : [];
+  const otherIds = [...new Set(otherSes.map((x: any) => x.task_id as string))];
+  const otherCode = new Map<string, string>();
+  for (let i = 0; i < otherIds.length; i += 200) for (const t of await fetchAll(() => supabase.from('worker_tasks').select('id, code').in('id', otherIds.slice(i, i + 200)))) otherCode.set(t.id, String(t.code || '').trim() || t.id.slice(0, 8));
   const list = workerId
     ? tasks.filter((t: any) => (assBy.get(t.id) ?? []).some((a: any) => a.worker_id === workerId) || (sesBy.get(t.id) ?? []).some((s: any) => s.worker_id === workerId))
     : tasks;
@@ -177,6 +190,18 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const perDayH = days.map((d) => ses.filter((s: any) => budDay(s.started_at) === d).reduce((a: number, s: any) => a + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000, 0));
     const hours = ov?.hours ?? (declared.length ? declared.reduce((a: number, b: number) => a + b, 0) : perDayH.reduce((a, h) => a + (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0), 0));
     const callouts = ov?.callouts ?? ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
+    // 0 kiszállásnál az indok: melyik (aznap ugyanott, ugyanattól a munkavállalótól korábban kezdett) feladat viseli a díjat
+    const bearers: string[] = [];
+    if (!(callouts > 0)) {
+      for (const s of ses) {
+        const day = budDay(s.started_at);
+        const mineFirst = ses.filter((x: any) => x.worker_id === s.worker_id && budDay(x.started_at) === day).map((x: any) => String(x.started_at)).sort()[0];
+        const earlier = otherSes.filter((x: any) => x.worker_id === s.worker_id && x.site_id === s.site_id && budDay(x.started_at) === day && String(x.started_at) < mineFirst)
+          .sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
+        if (earlier) { const c = otherCode.get(earlier.task_id) ?? ''; if (c && !bearers.includes(c)) bearers.push(c); }
+      }
+    }
+    const calloutNote = bearers.length ? `A kiszállási díj a(z) ${bearers.join(', ')} munkánál van felszámolva (aznap ugyanott előbb kezdett munka).` : '';
     // munka vége: ha az Excel órája az irányadó és egy napos a munka, a kezdés + elszámolt óra (mint az Opteamus-munkalapokon)
     const start = ses.length ? ses[0].started_at : null;
     const endIso = ses.length ? (ov?.hours != null && days.length === 1 && hours > 0 ? new Date(new Date(start!).getTime() + hours * 3600000).toISOString() : ses[ses.length - 1].ended_at) : null;
@@ -191,7 +216,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       worker: whoIds.map((id) => nameOf.get(id) ?? '?').join(', '),
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
-      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : '',
+      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov?.callouts != null ? '0 alkalom' : ''), calloutNote,
       perDay: days.length > 1 ? days.map((d) => { const ds = ses.filter((s: any) => budDay(s.started_at) === d); return `${hd(d)} ${hm(ds[0].started_at)}–${hm(ds[ds.length - 1].ended_at)}`; }).join('; ') : '',
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {
@@ -209,7 +234,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; site: string; start: string; end: string; hours: string; callouts: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[]; remarks: string[] }
+interface SheetData { code: string; date: string; worker: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[]; remarks: string[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -316,6 +341,7 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
   y -= 22; field('Munkaterület / Cím:', d.site, L, R - L, y);
   y -= 22; field('Munka kezdése:', d.start, L, 255, y); field('Munka befejezése:', d.end, L + 275, R - L - 275, y);
   y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y); field('Kiszállás:', d.callouts, L + 275, R - L - 275, y);
+  if (d.calloutNote) { y -= 14; text(fit(d.calloutNote, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
   if (d.perDay) { y -= 14; text(fit('Naponként: ' + d.perDay, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
   // 2. munkálatok
   section('2. ELVÉGZETT KARBANTARTÁSI MUNKÁLATOK');
