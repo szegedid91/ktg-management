@@ -7,7 +7,7 @@ import { downloadExport, callExport, saveDownload, fetchWorksheetPdfs } from '..
 import { makeZip, base64ToBytes, ZipEntry } from '../lib/zip';
 import { todayISO, ft, weekRangeLabel } from '../lib/format';
 import { Site, Worker, AppSettings } from '../lib/types';
-import { notify } from '../lib/dialogs';
+import { notify, confirmDialog } from '../lib/dialogs';
 import { pickFile } from '../lib/pickfile';
 
 function ExportScreenInner() {
@@ -93,6 +93,8 @@ function ExportScreenInner() {
       notify('Hiányzik az órabér', 'Add meg az ügyfél felé számlázott órabért a Beállítások › Díjak részben — elég egyszer, utána az elszámolás mindig azzal számol.');
       return;
     }
+    // sokszor előbb javítják a letöltött Excelt és visszatöltik — a munkalapok csak utána kellenek (Daniel kérése)
+    const withSheets = await confirmDialog('Munkalapokat is?', 'Az Excel mellé a feladatok karbantartási munkalapjait (PDF) is letöltsem az app adatai alapján?\n\nHa az Excelt előbb javítod és visszatöltöd, válaszd a „Csak Excel”-t — a munkalapokat utána a „Munkalapok a javított Excelből” gombbal kéred.', 'Munkalapokkal', false, 'Csak Excel');
     setBusy('settlement-xlsx'); setProgress('');
     try {
       const body = { mode: 'tasks', layout: 'settlement', status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
@@ -102,9 +104,13 @@ function ExportScreenInner() {
       if (!Array.isArray(data.files)) {
         // egy feladat / sorszám-lista: egyetlen Excel
         await saveDownload(data.filename, data.mime, base64ToBytes(data.base64));
+      } else if (!withSheets && data.files.length === 1) {
+        // egy hét, munkalapok nélkül: közvetlenül a heti Excel
+        const f = data.files[0];
+        await saveDownload(String(f.path).split('/').pop() || 'elszamolas.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', base64ToBytes(String(f.base64)));
       } else {
         const entries: ZipEntry[] = data.files.map((f: any) => ({ path: String(f.path), bytes: base64ToBytes(String(f.base64)) }));
-        const groups: { key: string; taskIds: string[] }[] = data.groups ?? [];
+        const groups: { key: string; taskIds: string[] }[] = withSheets ? (data.groups ?? []) : [];
         const total = groups.reduce((a, g) => a + g.taskIds.length, 0); let done = 0;
         for (const g of groups) {
           const pdfs = await fetchWorksheetPdfs(g.taskIds.map((id) => ({ task_id: id })), (d) => setProgress(`munkalapok: ${done + d}/${total}`));
@@ -257,7 +263,7 @@ function ExportScreenInner() {
 
       <Card>
         <H2>Elszámolás az ügyfél felé</H2>
-        <Sub>Feladatonként egy tömb: munka sorszáma és megnevezése, majd Munkaóra (óra × kimenő órabér), Kiszállás (alkalom × kimenő díj), a rögzített anyagok a továbbszámlázott áron (ha nincs beárazva, a bekerülési összegen), Összesen — a lap alján Mindösszesen. Az összegek képletek: a mennyiség vagy az ár Excelben átírható. A letöltés ZIP: hetenként egy mappa (a készre jelentés napja szerint), benne a hét elszámolás-Excelje és feladatonként egy karbantartási munkalap (PDF); több hétnél egy összesítő is. Sok feladatnál a munkalapok darabonként készülnek, ez eltarthat egy-két percig.</Sub>
+        <Sub>Feladatonként egy tömb: munka sorszáma és megnevezése, majd Munkaóra (óra × kimenő órabér), Kiszállás (alkalom × kimenő díj), a rögzített anyagok a továbbszámlázott áron (ha nincs beárazva, a bekerülési összegen), Összesen — a lap alján Mindösszesen. Az összegek képletek: a mennyiség vagy az ár Excelben átírható. A letöltés előtt megkérdezi, kellenek-e a munkalapok is: munkalapokkal ZIP jön, hetenként egy mappa (a készre jelentés napja szerint), benne a hét elszámolás-Excelje és feladatonként egy karbantartási munkalap (PDF), több hétnél egy összesítő is (sok feladatnál eltarthat egy-két percig); „Csak Excel”-nél egy hétre maga az Excel, több hétre ZIP a heti Excelekkel.</Sub>
         <Segmented label="Melyik feladatok" value={sStatus} onChange={setSStatus}
           options={[{ value: 'done', label: 'Kész' }, { value: 'open', label: 'Folyamatban' }, { value: 'all', label: 'Minden' }]} />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: S.md }}>
