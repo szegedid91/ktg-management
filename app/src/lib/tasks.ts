@@ -350,3 +350,15 @@ export function taskProfit(invoiceNet: number | null | undefined, wage: number, 
   const m = materialTotals(materials, pricing);
   return Number(invoiceNet) + m.resale - wage - m.cost;
 }
+
+/**
+ * Többemberes feladat készre jelentésekor: kik tartják még nyitva a feladatot a most készre jelentetteken kívül.
+ * Daniel szabálya: ha egy vállalkozó kiosztotta a feladatot az embereinek, a vállalkozó saját sora nem tartja
+ * nyitva — amikor a kiosztott emberei mind készre jelentették, a feladat kész (a szerver a vállalkozó sorát is
+ * késznek jelöli, munkaóra nélkül, így az ügyfél-elszámolásban nem duplázódik az órájuk).
+ */
+export function pendingOthersAfterDone<A extends { worker_id: string; done_at?: string | null }>(
+  assignees: A[], mineIds: Set<string>, myBossId: string | null | undefined,
+): A[] {
+  return assignees.filter((a) => !mineIds.has(a.worker_id) && !a.done_at && a.worker_id !== (myBossId ?? null));
+}

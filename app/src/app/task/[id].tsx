@@ -28,7 +28,7 @@ import {
 import {
   WorkerTask, TaskAssignee, TaskMaterial, TaskMaterialPricing, TaskFinance, TaskQuote, WorkSession, Worker, Site, Profile, Attendance, TaskSubtask, TaskNote, AppSettings, TaskPhoto, SiteContact,
 } from '../../lib/types';
-import { isOverdue, sessionHours, billingDefaults, taskListItems, parseHours, startedHours } from '../../lib/tasks';
+import { isOverdue, sessionHours, billingDefaults, taskListItems, parseHours, startedHours, pendingOthersAfterDone } from '../../lib/tasks';
 import { ContactLine } from '../../components/SiteContacts';
 import { todayISO } from '../../lib/format';
 import { sectionState, ViewSectionKey } from '../../lib/taskViews';
@@ -333,7 +333,7 @@ Biztosan leveszed?`, 'Levétel', true);
   const distributionBlock = crew.length > 0 ? (
     <View style={{ gap: 2 }}>
       <Sub style={{ fontWeight: '700' }}>👥 Kire osztod az embereid közül?</Sub>
-      <Sub>Akit bejelölsz, megkapja a feladatot: visszaigazolja, dolgozik rajta és le is zárhatja.</Sub>
+      <Sub>Akit bejelölsz, megkapja a feladatot: visszaigazolja, dolgozik rajta és le is zárhatja. Ha a kiosztott embereid mind készre jelentik, a feladat kész — neked nem kell külön készre jelentened.</Sub>
       {crew.map((c) => {
         const row = assignees.find((a) => a.worker_id === c.id);
         return (
@@ -384,7 +384,10 @@ Biztosan leveszed?`, 'Levétel', true);
   // több emberes feladat: csak a saját részem lesz kész; a feladat akkor, ha mindenki kész. Vállalkozónál
   // a fiók nélküli embereié is (ők maguk nem tudják jelenteni) — akinek van saját fiókja, az maga jelenti
   const doneMineIds = () => new Set<string>([myWorkerId!, ...crew.filter((c) => !profiles.some((p) => p.worker_id === c.id)).map((c) => c.id)]);
-  const doneOthers = () => { const mine = doneMineIds(); return assignees.filter((a) => !mine.has(a.worker_id) && !a.done_at); };
+  // Daniel szabálya: ha a vállalkozó kiosztotta a feladatot az embereinek, az ő saját sora nem tartja nyitva —
+  // amikor az emberei készre jelentették, a feladat kész (a vállalkozó része a kiosztással kész, óra nélkül)
+  const myBossId = workers.find((w) => w.id === myWorkerId)?.contractor_id ?? null;
+  const doneOthers = () => pendingOthersAfterDone(assignees, doneMineIds(), myBossId);
   // ---- elszámolás az ügyfél felé (a bért NEM érinti: az a mért munkaidőből számolódik) ----
   const listItems = taskListItems(task.title, task.details);
   const donePeople = () => { const mine = doneMineIds(); return assignees.filter((a) => mine.has(a.worker_id) && !a.done_at); };
@@ -454,6 +457,8 @@ Biztosan leveszed?`, 'Levétel', true);
         const p = parts.find((x) => x.worker_id === a.worker_id)!;
         return { table: 'task_assignees' as const, id: a.id, patch: { done_at: t, done_note: note, bill_hours: p.hours, bill_callouts: p.callouts, bill_items: (p as any).items ?? null, bill_confirmed_at: t } };
       }),
+      // a vállalkozóm sora is késznek számít, ha már csak az tartaná nyitva a feladatot (lásd pendingOthersAfterDone)
+      ...(others.length ? [] : assignees.filter((a) => a.worker_id === myBossId && !a.done_at).map((a) => ({ table: 'task_assignees' as const, id: a.id, patch: { done_at: t } }))),
       ...(others.length ? [] : [{ table: 'worker_tasks' as const, id: task.id, patch: { status: 'done', done_at: t } }]),
     ]);
     closeDone();
