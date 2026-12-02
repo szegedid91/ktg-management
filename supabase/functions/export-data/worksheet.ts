@@ -218,6 +218,18 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     // munka vége: ha az Excel órája az irányadó és egy napos a munka, a kezdés + elszámolt óra (mint az Opteamus-munkalapokon)
     const start = ses.length ? ses[0].started_at : null;
     const endIso = ses.length ? (ov?.hours != null && days.length === 1 && hours > 0 ? new Date(new Date(start!).getTime() + hours * 3600000).toISOString() : ses[ses.length - 1].ended_at) : null;
+    // a szerelő(k) neve: aki munkaidőt rögzített (kezdés sorrendjében), különben a kiosztottak — a workers.name mező,
+    // azaz a rendes név (a becenév sosem kerül a lapra); az ügyfél így látja, hány ember dolgozott párhuzamosan
+    const sesWho = [...new Set<string>(ses.map((s: any) => s.worker_id))];
+    const mechanics = (sesWho.length ? sesWho : whoIds).map((id) => nameOf.get(id) ?? '?').join(', ');
+    // naponként és szerelőnként az idősáv — több napos vagy több emberes munkánál (így az átfedő idősávok érthetők)
+    const perDay = days.length > 1 || sesWho.length > 1
+      ? days.map((d) => {
+          const ds = ses.filter((s: any) => budDay(s.started_at) === d);
+          const who = [...new Set<string>(ds.map((s: any) => s.worker_id))];
+          return `${hd(d)} ` + who.map((w) => { const ws = ds.filter((s: any) => s.worker_id === w); return `${nameOf.get(w) ?? '?'} ${hm(ws[0].started_at)}–${hm(ws[ws.length - 1].ended_at)}`; }).join(', ');
+        }).join('; ')
+      : '';
     const remarks: string[] = [];
     if (t.status === 'failed' && t.fail_reason) remarks.push(`Nem sikerült: ${String(t.fail_reason).trim()}`);
     for (const n of (noteBy.get(t.id) ?? []).filter((n: any) => n.visible_to_workers !== false && workerUser.has(n.created_by)).sort((a: any, b: any) => String(a.created_at).localeCompare(String(b.created_at)))) {
@@ -226,11 +238,11 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     drawSheet(pdf.addPage([595.28, 841.89]), font, bold, {
       code: `${t.code || '—'}${t.priority > 0 ? '   S.O.S' : ''}`,
       date: days.length ? days.map(hd).join(', ') : hd(t.done_at ? budDay(t.done_at) : budDay(t.created_at)),
-      worker: sheetWorkerName || whoIds.map((id) => nameOf.get(id) ?? '?').join(', '),
+      worker: sheetWorkerName || mechanics, mechanics,
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
       hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov ? '0 alkalom' : ''), calloutNote,
-      perDay: days.length > 1 ? days.map((d) => { const ds = ses.filter((s: any) => budDay(s.started_at) === d); return `${hd(d)} ${hm(ds[0].started_at)}–${hm(ds[ds.length - 1].ended_at)}`; }).join('; ') : '',
+      perDay,
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {
         const qty = m.quantity != null && Number(m.quantity) > 0 ? Number(m.quantity) : 1;
@@ -247,7 +259,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[]; remarks: string[] }
+interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[]; remarks: string[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -367,11 +379,13 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
   // 1. alapadatok
   section('1. MUNKAVÉGZÉS ALAPADATAI');
   y -= 16; field('Dátum:', d.date, L, 255, y); field('Munkavégző neve:', d.worker, L + 275, R - L - 275, y);
+  // a szerelő(k) rendes neve — akkor is, ha a „Munkavégző neve” a Beállításokban megadott cégnév
+  if (d.mechanics && d.mechanics !== d.worker) { y -= 22; field('Szerelő(k):', d.mechanics, L, R - L, y); }
   y -= 22; field('Munkaterület / Cím:', d.site, L, R - L, y);
   y -= 22; field('Munka kezdése:', d.start, L, 255, y); field('Munka befejezése:', d.end, L + 275, R - L - 275, y);
   y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y); field('Kiszállás:', d.callouts, L + 275, R - L - 275, y);
   if (d.calloutNote) { y -= 14; text(fit(d.calloutNote, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
-  if (d.perDay) { y -= 14; text(fit('Naponként: ' + d.perDay, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
+  if (d.perDay) for (const ln of wrap('Naponként: ' + d.perDay, R - L, 8).slice(0, 4)) { y -= 11; text(ln, L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
   // 2. munkálatok
   section('2. ELVÉGZETT KARBANTARTÁSI MUNKÁLATOK');
   const tableHead = (cols: { label: string; x: number; w: number }[]) => {
