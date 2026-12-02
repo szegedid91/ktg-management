@@ -6,6 +6,7 @@ import { AuthProvider } from '../lib/auth';
 import { DialogHost } from '../components/DialogHost';
 import { HeaderBell } from '../components/HeaderBell';
 import { WorkerApprovalGate } from '../components/WorkerApprovalGate';
+import { HelpShare } from '../components/HelpShare';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { installGlobalErrorLogging, flushErrlog } from '../lib/errlog';
 import { installAutoUpdate } from '../lib/autoupdate';
@@ -65,6 +66,7 @@ export default function RootLayout() {
         <Stack.Screen name="chat" options={{ title: 'Chat' }} />
         <Stack.Screen name="timesheets" options={{ title: 'Óralapok' }} />
         <Stack.Screen name="notifications" options={{ title: 'Értesítések' }} />
+        <Stack.Screen name="help/[id]" options={{ title: 'Élő segítség' }} />
         <Stack.Screen name="task/[id]" options={{ title: 'Feladat' }} />
         <Stack.Screen name="megerosites" options={{ title: 'E-mail megerősítés' }} />
         <Stack.Screen name="jelszo" options={{ title: 'Új jelszó' }} />
@@ -100,6 +102,7 @@ export default function RootLayout() {
       </Stack>
       </ErrorBoundary>
       <WorkerApprovalGate />
+      <HelpShare />
       <DialogHost />
     </AuthProvider>
   );

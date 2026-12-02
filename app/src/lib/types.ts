@@ -634,6 +634,15 @@ export interface ScheduleEntry extends BaseRow {
   note: string | null;
 }
 
+/** Élő segítség kérése: a munkavállaló képernyőjét a vezető élőben nézi (a kép a Realtime csatornán megy, nem itt) */
+export interface HelpSession extends BaseRow {
+  worker_id: UUID;
+  status: 'requested' | 'active' | 'ended';
+  note: string | null;
+  ended_at: string | null;
+  ended_by: UUID | null;
+}
+
 export const SYNC_TABLES = [
   'profiles', 'app_settings', 'expense_categories', 'sites', 'external_people',
   'workers', 'expenses', 'expense_photos', 'attendance', 'comments',
@@ -643,7 +652,7 @@ export const SYNC_TABLES = [
   'task_finance', 'task_material_pricing', 'notification_queue', 'task_quotes',
   'task_subtasks', 'task_templates', 'timesheets', 'task_notes', 'schedule_entries', 'task_photos',
   'item_codes', 'task_events', 'site_contacts', 'chat_messages', 'chat_reactions', 'chat_reads',
-  'task_view_presets', 'material_units',
+  'task_view_presets', 'material_units', 'help_sessions',
 ] as const;
 
 export type SyncTable = typeof SYNC_TABLES[number];

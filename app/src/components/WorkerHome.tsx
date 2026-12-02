@@ -23,8 +23,9 @@ import { BackgroundGeoCard } from './BackgroundGeoCard';
 import { openDirections } from '../lib/maps';
 import { router } from 'expo-router';
 import {
-  Profile, Worker, WorkerTask, TaskAssignee, TaskMaterial, TaskQuote, WorkSession, Site, Attendance, ScheduleEntry,
+  Profile, Worker, WorkerTask, TaskAssignee, TaskMaterial, TaskQuote, WorkSession, Site, Attendance, ScheduleEntry, HelpSession,
 } from '../lib/types';
+import { helpShareSupported } from '../lib/helpShare';
 
 export function WorkerHome({ profile }: { profile: Profile }) {
   const wid = profile.worker_id!;
@@ -33,6 +34,16 @@ export function WorkerHome({ profile }: { profile: Profile }) {
   const tasks = useTable<WorkerTask>('worker_tasks');
   const assignees = useTable<TaskAssignee>('task_assignees');
   const materials = useTable<TaskMaterial>('task_materials');
+  // élő segítség: a vezető élőben látja a képernyőmet, amíg be nem fejezem (a sáv a képernyő alján, lásd HelpShare)
+  const helpSessions = useTable<HelpSession>('help_sessions');
+  const askHelp = async () => {
+    if (!helpShareSupported) { notify('Élő segítség', 'Ez a böngészős appban működik — nyisd meg a ktg.szakify.hu címet a telefon böngészőjében.'); return; }
+    const open = helpSessions.find((s) => s.worker_id === wid && s.status !== 'ended' && Date.now() - new Date(s.created_at).getTime() < 2 * 3600e3);
+    if (open) { notify('Már kértél segítséget', 'A vezető értesítést kapott. Ha sürgős, hívd fel telefonon. A képernyő alján a piros sávban tudod befejezni.'); return; }
+    if (!await confirmDialog('Élő segítség', 'A vezető értesítést kap, és élőben látja a képernyődet (azt, amit te látsz az appban), amíg meg nem nyomod a Befejezem gombot. Közben hívd fel telefonon, hogy mondja, mit csinálj.', '🆘 Kérem a segítséget')) return;
+    insertRow<HelpSession>('help_sessions', { worker_id: wid, status: 'requested' });
+    notify('Segítségkérés elküldve', 'A vezető értesítést kapott. A képernyőd alján piros sáv mutatja, amíg a megosztás tart — ott tudod befejezni.');
+  };
   // vállalkozó: a saját embereim (fiók nélkül) — az ő munkaidejük/bérük is idejön
   const me = workers.find((w) => w.id === wid);
   const crew = workers.filter((w) => w.contractor_id === wid).sort((a, b) => a.name.localeCompare(b.name, 'hu'));
@@ -152,6 +163,7 @@ export function WorkerHome({ profile }: { profile: Profile }) {
     <Screen>
       <SyncBanner />
       <PushPrompt />
+      <Btn title="🆘 Segítséget kérek a vezetőtől" kind="danger" onPress={() => void askHelp()} />
       <BackgroundGeoCard sites={activeSites} openSession={openSession} />
       <LeftSiteCard track={track} openSession={sessions.find((s) => !s.ended_at && s.worker_id === wid)} sites={sites} onStop={stopAll} />
       <ArrivalPrompt sites={activeSites}

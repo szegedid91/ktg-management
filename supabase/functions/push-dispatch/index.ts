@@ -26,6 +26,7 @@ function targetUrl(kind: string, payload: any): string {
   if (kind === 'worker_approved' || kind === 'worker_rejected') return '/';
   if (kind === 'chat' || p.chat) return '/chat';
   if (kind === 'timesheet') return p.timesheet_id ? '/timesheets' : '/';
+  if (p.help_id) return `/help/${p.help_id}`; // élő segítségkérés: egyből a munkavállaló képernyőjére
   if (p.task_id) return `/task/${p.task_id}`;
   if (p.site_id) return `/site/${p.site_id}`;
   if (p.worker_id) return `/worker/${p.worker_id}`;

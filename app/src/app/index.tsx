@@ -9,7 +9,7 @@ import { store } from '../lib/store';
 import { syncNow } from '../lib/sync';
 import { confirmDialog } from '../lib/dialogs';
 import {
-  Site, Attendance, Profile, WorkerTask, TaskAssignee, WorkSession, Worker, TaskQuote,
+  Site, Attendance, Profile, WorkerTask, TaskAssignee, WorkSession, Worker, TaskQuote, HelpSession,
 } from '../lib/types';
 import { isActiveTask, isFailedOpen, wname } from '../lib/tasks';
 import { Todo } from '../components/TodoTile';
@@ -74,6 +74,10 @@ function DashboardInner() {
   const sessions = useTable<WorkSession>('work_sessions');
   const workers = useTable<Worker>('workers');
   const quotes = useTable<TaskQuote>('task_quotes');
+  // élő segítségkérések (2 órán belüliek, még nem befejezettek) — a lap tetején, pirosban
+  const helps = useTable<HelpSession>('help_sessions')
+    .filter((h) => h.status !== 'ended' && Date.now() - new Date(h.created_at).getTime() < 2 * 3600e3)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const me = session?.user.id;
   const myProfile = profiles.find((p) => p.id === me);
   const [siteQ, setSiteQ] = useState('');
@@ -159,6 +163,18 @@ function DashboardInner() {
           ))}
         </Card>
       ) : null}
+
+      {helps.map((h) => {
+        const hw = workers.find((x) => x.id === h.worker_id);
+        return (
+          <Pressable key={h.id} onPress={() => router.push(`/help/${h.id}`)}>
+            <Card style={{ borderColor: C.danger, borderWidth: 3, backgroundColor: C.dangerBg }}>
+              <Text style={{ fontWeight: '900', fontSize: 18, color: C.danger }}>🆘 Élő segítséget kér: {hw ? wname(hw) : '?'}</Text>
+              <Sub>{hdt(h.created_at)} · {h.status === 'active' ? 'megosztja a képernyőjét — koppints, és élőben látod' : 'kapcsolódik… koppints a megnyitáshoz'}</Sub>
+            </Card>
+          </Pressable>
+        );
+      })}
 
       <SyncBanner />
       <PushPrompt />
