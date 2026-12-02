@@ -207,6 +207,12 @@ async function pushOutbox(): Promise<boolean> {
         // eldobjuk, a szerver állapotát visszatöltjük, és EGYSZER, érthetően szólunk (nincs beragadó sáv)
         store.removeOp(op.opId);
         await rollbackOp(op);
+        // a feladatot a vezető időközben törölte (a szerver „nem található”-val utasít el): ezt mondjuk ki, ne
+        // általános hibát — a törlésről külön értesítés is jön (fn_notify_task_deleted)
+        if (/A feladat nem található/i.test(String(op.lastError ?? ''))) {
+          notify('A feladatot időközben törölték', 'A vezető törölte a feladatot, ezért a rá vonatkozó módosításod (pl. kész, munkaidő, anyag) nem került mentésre. Részletek az értesítéseknél.');
+          continue;
+        }
         notify('A szerver nem fogadta el a módosítást', `${op.lastError ?? ''}\n\nA módosítás nem került mentésre, a korábbi állapot maradt. Ha mégis kell, nézd meg az ütköző tételt, és próbáld újra.`);
         continue;
       }

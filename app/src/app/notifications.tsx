@@ -17,6 +17,7 @@ function targetOf(n: AppNotification): string | null {
   if (n.kind === 'timesheet') return p.timesheet_id ? '/timesheets' : '/';
   if (n.kind === 'schedule') return '/';
   if (n.kind === 'reminder' && !p.task_id) return '/';
+  if (p.deleted) return null; // törölt feladat: nincs hova ugrani, az értesítés maga a nyom
   if (p.task_id) return `/task/${p.task_id}`;
   if (p.site_id) return `/site/${p.site_id}`;
   if (p.worker_id) return `/worker/${p.worker_id}`;
