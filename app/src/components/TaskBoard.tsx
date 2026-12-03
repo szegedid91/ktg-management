@@ -85,8 +85,28 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
   const crew = workerId ? workers.filter((w) => w.contractor_id === workerId).sort((a, b) => wname(a).localeCompare(wname(b), 'hu')) : [];
   const whoIds = workerId ? new Set<string>([workerId, ...crewIds]) : null;
   const inScope = (t: WorkerTask) => inBase(t) && (!whoIds || assigneesOf(t).some((a) => whoIds.has(a.worker_id)));
-  // kinek mennyi van kiosztva: az illetőre kiosztott aktív feladatok (helyszín / időszak szűrővel, az ember-szűrő nélkül)
-  const activeOf = (wid: string) => tasks.filter((t) => inBase(t) && isActiveTask(t) && assigneesOf(t).some((a) => a.worker_id === wid)).length;
+  // az állapot-chip szabálya (a lista és a számlálók ugyanezt használják)
+  const statusOk = (t: WorkerTask): boolean => {
+    switch (filter) {
+      case 'active': return isActiveTask(t);
+      case 'unassigned': return isActiveTask(t) && assigneesOf(t).length === 0;
+      case 'assigned': return t.status === 'assigned' && assigneesOf(t).length > 0;
+      case 'acknowledged': return t.status === 'acknowledged';
+      case 'running': return running.has(t.id);
+      case 'unpriced': return unpricedTaskIds.has(t.id);
+      case 'priority': return isActiveTask(t) && t.priority > 0;
+      case 'quote': return isActiveTask(t) && hasOpenQuote(t);
+      case 'overdue': return isOverdue(t, todayISO());
+      case 'done': return t.status === 'done';
+      case 'failed': return isFailedOpen(t);
+      case 'failed_closed': return t.status === 'failed' && !!t.closed_at;
+      default: return true;
+    }
+  };
+  const FILTER_LABEL: Record<Filter, string> = { active: 'aktív', unassigned: 'kiosztatlan', assigned: 'elfogadásra váró', acknowledged: 'folyamatban lévő', running: 'futó', unpriced: 'beárazandó', priority: 'SOS', quote: 'ajánlatos', overdue: 'késő', done: 'kész', failed: 'nem sikerült (nyitva)', failed_closed: 'nem sikerült (lezárva)', all: '' };
+  // kinek mennyi van kiosztva: az illetőre kiosztott feladatok a KIVÁLASZTOTT állapot-chip szerint (helyszín / időszak
+  // szűrővel, az ember-szűrő nélkül) — így a szám ugyanazt mutatja, amit a lista ad, ha rákoppintasz (Daniel: 46 vs 50 zavaró volt)
+  const countOf = (wid: string) => tasks.filter((t) => inBase(t) && statusOk(t) && assigneesOf(t).some((a) => a.worker_id === wid)).length;
   const scoped = tasks.filter(inScope);
   const active = scoped.filter(isActiveTask);
   const counts = {
@@ -108,25 +128,8 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return tasks
-      .filter((t) => {
-        // kereséskor minden állapotban keresünk — a kész feladat kódjára is legyen találat
-        if (needle) return true;
-        switch (filter) {
-          case 'active': return isActiveTask(t);
-          case 'unassigned': return isActiveTask(t) && assigneesOf(t).length === 0;
-          case 'assigned': return t.status === 'assigned' && assigneesOf(t).length > 0;
-          case 'acknowledged': return t.status === 'acknowledged';
-          case 'running': return running.has(t.id);
-          case 'unpriced': return unpricedTaskIds.has(t.id);
-          case 'priority': return isActiveTask(t) && t.priority > 0;
-          case 'quote': return isActiveTask(t) && hasOpenQuote(t);
-          case 'overdue': return isOverdue(t, todayISO());
-          case 'done': return t.status === 'done';
-          case 'failed': return isFailedOpen(t);
-          case 'failed_closed': return t.status === 'failed' && !!t.closed_at;
-          default: return true;
-        }
-      })
+      // kereséskor minden állapotban keresünk — a kész feladat kódjára is legyen találat
+      .filter((t) => (needle ? true : statusOk(t)))
       .filter(inScope)
       .filter((t) => {
         if (!needle) return true;
@@ -193,9 +196,9 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
       {selWorker && crew.length > 0 ? (
         <View style={{ gap: 4 }}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-            <Sub style={{ marginRight: 4 }}>👥 {wname(selWorker)} ({activeOf(selWorker.id)}) emberei:</Sub>
+            <Sub style={{ marginRight: 4 }}>👥 {wname(selWorker)} ({countOf(selWorker.id)}{FILTER_LABEL[filter] ? ` ${FILTER_LABEL[filter]}` : ''}) emberei:</Sub>
             {crew.map((c) => (
-              <Chip key={c.id} label={wname(c)} count={activeOf(c.id)} on={crewIds.has(c.id)}
+              <Chip key={c.id} label={wname(c)} count={countOf(c.id)} on={crewIds.has(c.id)}
                 onPress={() => { setCrewIds((prev) => { const n = new Set(prev); if (n.has(c.id)) n.delete(c.id); else n.add(c.id); return n; }); setLimit(PAGE); }} />
             ))}
             {crew.length > 1 ? (
@@ -203,7 +206,7 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
                 onPress={() => { setCrewIds(crewIds.size === crew.length ? new Set() : new Set(crew.map((c) => c.id))); setLimit(PAGE); }} />
             ) : null}
           </View>
-          <Sub style={{ fontSize: 11 }}>A szám: hány aktív feladat van az illetőre kiosztva. Koppintásra az ő feladatai is bekerülnek a listába.</Sub>
+          <Sub style={{ fontSize: 11 }}>A szám: hány {FILTER_LABEL[filter] || 'összes'} feladat van az illetőre kiosztva (a fenti chip szerint). Koppintásra az ő feladatai is bekerülnek a listába.</Sub>
         </View>
       ) : null}
 
