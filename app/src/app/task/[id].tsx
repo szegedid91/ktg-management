@@ -322,7 +322,6 @@ Biztosan leveszed?`, 'Levétel', true);
 
   // vállalkozó: az embereit is elindíthatja / leállíthatja ezen a feladaton
   const crew = workers.filter((w) => w.contractor_id === myWorkerId);
-  const crewOpenSessions = sessions.filter((s) => !s.ended_at && crew.some((c) => c.id === s.worker_id));
   // késznek csak akkor jelölhető, ha el is kezdték: a saját vagy (vállalkozónál) az emberei munkaideje
   const startedByMe = sessions.some((s) => s.worker_id === myWorkerId || crew.some((c) => c.id === s.worker_id));
   // szétosztás: kik vannak most ráosztva az embereim közül, és a mentés
@@ -360,8 +359,9 @@ Biztosan leveszed?`, 'Levétel', true);
   // itt lezárjuk és ide váltunk (különben a szerver elutasítja az indítást).
   const elsewhere = (ids: (string | null)[]) => allSessions.filter((s) => !s.ended_at && !s.deleted_at && s.task_id !== task.id && (s.site_id ?? null) !== (task.site_id ?? null) && ids.includes(s.worker_id));
   // indítás: alapból én (vállalkozónál személyenkénti gombbal az emberei is)
-  const startWork = async (only?: string[]) => {
-    const ids = only ?? [myWorkerId!];
+  // Daniel szabálya (2026-12-03): mindenki a saját munkaidejét indítja és állítja le — a vállalkozó az embereiét nem
+  const startWork = async () => {
+    const ids = [myWorkerId!];
     const other = elsewhere(ids);
     if (other.length) {
       const t0 = other[0].task_id ? allTasks.find((x) => x.id === other[0].task_id) : undefined;
@@ -376,9 +376,8 @@ Biztosan leveszed?`, 'Levétel', true);
     }
   };
   // leállítás: mindenki (alap), vagy csak a megadott emberek
-  const stopWork = (only?: string[]) => {
-    if (openSession && (!only || only.includes(openSession.worker_id))) updateRow('work_sessions', openSession.id, { ended_at: nowISO() });
-    for (const s of crewOpenSessions) if (!only || only.includes(s.worker_id)) updateRow('work_sessions', s.id, { ended_at: nowISO() });
+  const stopWork = () => {
+    if (openSession) updateRow('work_sessions', openSession.id, { ended_at: nowISO() });
   };
 
   // több emberes feladat: csak a saját részem lesz kész; a feladat akkor, ha mindenki kész. Vállalkozónál
@@ -440,13 +439,8 @@ Biztosan leveszed?`, 'Levétel', true);
         return;
       }
     }
-    // csak azok munkaideje áll le, akiknek a része most kész lesz (a fiókkal rendelkező embereim dolgozhatnak tovább)
+    // csak a saját munkaidőm áll le (az embereim a sajátjukat maguk kezelik)
     if (openSession) updateRow('work_sessions', openSession.id, { ended_at: nowISO() });
-    // …és azoké az embereimé is, akik nincsenek a feladatra kiosztva (nekik nincs külön „kész” gombjuk ezen a
-    // feladaton): különben a munkaidejük a kész feladaton futva maradna
-    for (const s of crewOpenSessions) {
-      if (mineIds.has(s.worker_id) || !others.some((a) => a.worker_id === s.worker_id)) updateRow('work_sessions', s.id, { ended_at: nowISO() });
-    }
     const t = nowISO();
     const parts = people.map((a) => ({
       worker_id: a.worker_id, ...billOf(a.worker_id),
@@ -481,7 +475,7 @@ Biztosan leveszed?`, 'Levétel', true);
     }
     if (fails) notify('Fotó', `${fails} fotót nem sikerült feltölteni (internet?) — az indoklás nélkülük megy.`);
     setBusy(false);
-    if (openSession || crewOpenSessions.length) stopWork();
+    if (openSession) stopWork();
     const prevPaths = task.fail_photo_paths?.length ? task.fail_photo_paths : task.fail_photo_path ? [task.fail_photo_path] : [];
     queueRpc('worker_task_action', { p_id: task.id, p_action: 'fail', p_reason: failReason.trim(), p_photo_paths: paths }, [
       { table: 'worker_tasks', id: task.id, patch: { status: 'failed', done_at: nowISO(), fail_reason: failReason.trim(), fail_photo_path: paths[0] ?? task.fail_photo_path ?? null, fail_photo_paths: [...prevPaths, ...paths] } },
@@ -1235,28 +1229,19 @@ Biztosan leveszed?`, 'Levétel', true);
             <>
         {isWorker && myAssignment && active && crew.length > 0 ? distributionBlock : null}
         {isWorker && myAssignment && active && crew.length > 0 ? (
-          // vállalkozó: személyenként indítható / állítható a munkaidő — így át is adható a munka az emberének
-          <View style={{ gap: 4 }}>
-            <Sub style={{ fontWeight: '700' }}>⏱ Ki dolgozik ezen a feladaton?</Sub>
-            {[{ id: myWorkerId!, name: 'Én' }, ...crew.map((c) => ({ id: c.id, name: c.name }))].map((p) => {
-              const run = sessions.find((x) => !x.ended_at && x.worker_id === p.id);
+          // vállalkozó: az emberei munkaideje csak látszik — mindenki a sajátját indítja a saját telefonján (Daniel szabálya)
+          <View style={{ gap: 2 }}>
+            <Sub style={{ fontWeight: '700' }}>⏱ Az embereid ezen a feladaton</Sub>
+            {crew.map((c) => {
+              const run = sessions.find((x) => !x.ended_at && x.worker_id === c.id);
               return (
-                <View key={p.id} style={{ flexDirection: 'row', alignItems: 'center', gap: S.sm, paddingVertical: 2 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: C.text, fontWeight: '600' }}>{p.name}</Text>
-                    {run ? <Sub style={{ color: C.success, fontWeight: '700' }}>● dolgozik {hm(run.started_at)} óta</Sub> : null}
-                  </View>
-                  {run
-                    ? <Btn title="⏹ Befejezi" kind="danger" small onPress={() => stopWork([p.id])} />
-                    : <Btn title="▶ Kezdi" kind="secondary" small onPress={() => void startWork([p.id])} />}
-                </View>
+                <Sub key={c.id}>{c.name}: {run ? <Text style={{ color: C.success, fontWeight: '700' }}>● dolgozik {hm(run.started_at)} óta</Text> : 'most nem dolgozik rajta'}</Sub>
               );
             })}
-            {(openSession ? 1 : 0) + crewOpenSessions.length > 1
-              ? <Btn title={`⏹ Mindenki befejezi (${crewOpenSessions.length + (openSession ? 1 : 0)} fő)`} kind="danger" onPress={() => stopWork()} /> : null}
+            <Sub style={{ fontSize: 11 }}>Mindenki a saját munkaidejét indítja és fejezi be a saját telefonján.</Sub>
           </View>
         ) : null}
-        {isWorker && myAssignment && active && crew.length === 0 ? (
+        {isWorker && myAssignment && active ? (
           openSession
             ? <Btn title="⏹ Munka befejezése most" kind="danger" onPress={() => stopWork()} />
             : <Btn title="▶ Munka megkezdése most" kind="secondary" onPress={() => void startWork()} />

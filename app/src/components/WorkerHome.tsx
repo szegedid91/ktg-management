@@ -62,7 +62,6 @@ export function WorkerHome({ profile }: { profile: Profile }) {
   const [newPhone, setNewPhone] = useState('');
   const [newTrade, setNewTrade] = useState('');
   const [crewBusy, setCrewBusy] = useState(false);
-  const [who, setWho] = useState<Set<string>>(new Set([wid]));
   const quotes = useTable<TaskQuote>('task_quotes');
   // beosztás: a következő 7 nap (saját + embereim)
   const schedule = useTable<ScheduleEntry>('schedule_entries')
@@ -109,30 +108,27 @@ export function WorkerHome({ profile }: { profile: Profile }) {
   const acceptedActive = active.filter((t) => assignees.some((a) => a.task_id === t.id && a.worker_id === wid && a.acknowledged_at));
   const showWorkTime = true; // bejelentkezni feladat nélkül is lehet egy építkezésen
   const nowISO = () => new Date().toISOString();
-  // vállalkozónál kiválasztható, kik dolgoznak (ő + emberei); mindegyik saját menetet kap
+  // Daniel szabálya (2026-12-03): mindenki a saját munkaidejét indítja és állítja le — a vállalkozó az embereiét nem
   const startAt = (siteId: string) => {
-    const ids = isContractor && crew.length ? [...who] : [wid];
-    for (const id of ids) {
-      if (allSessions.some((s) => s.worker_id === id && !s.ended_at)) continue;
-      insertRow('work_sessions', { worker_id: id, task_id: null, site_id: siteId, started_at: nowISO(), ended_at: null, note: null });
+    if (!allSessions.some((s) => s.worker_id === wid && !s.ended_at)) {
+      insertRow('work_sessions', { worker_id: wid, task_id: null, site_id: siteId, started_at: nowISO(), ended_at: null, note: null });
     }
     setStartOpen(false); setStartSite(null);
   };
   const onStart = () => {
-    if (activeSites.length === 1 && !(isContractor && crew.length)) { startAt(activeSites[0].id); return; }
+    if (activeSites.length === 1) { startAt(activeSites[0].id); return; }
     setStartSite(activeSites[0]?.id ?? null);
     setStartOpen(true);
   };
   const stopAll = () => {
-    for (const s of allSessions) if (!s.ended_at) updateRow('work_sessions', s.id, { ended_at: nowISO() });
+    for (const s of allSessions) if (!s.ended_at && s.worker_id === wid) updateRow('work_sessions', s.id, { ended_at: nowISO() });
   };
-  // egy nap több helyszín: a futó menetek lezárása, és ugyanazok az emberek az új területen indulnak
+  // egy nap több helyszín: a saját futó menet lezárása, és az új területen indul tovább
   const switchTo = (siteId: string) => {
-    const running = allSessions.filter((x) => !x.ended_at);
-    const ids = [...new Set(running.map((x) => x.worker_id))];
     const t = nowISO();
+    const running = allSessions.filter((x) => !x.ended_at && x.worker_id === wid);
     running.forEach((x) => updateRow('work_sessions', x.id, { ended_at: t }));
-    ids.forEach((id) => insertRow('work_sessions', { worker_id: id, task_id: null, site_id: siteId, started_at: t, ended_at: null, note: null }));
+    if (running.length) insertRow('work_sessions', { worker_id: wid, task_id: null, site_id: siteId, started_at: t, ended_at: null, note: null });
   };
   const crewRunning = allSessions.filter((s) => !s.ended_at && s.worker_id !== wid);
   const addMember = async () => {
@@ -156,8 +152,6 @@ export function WorkerHome({ profile }: { profile: Profile }) {
     return unionHours(sessions.filter((s) => localDateISO(s.started_at) === today));
   }, [sessions]);
 
-  // a kezdés-panel választója: én + az embereim
-  const people = [{ id: wid, name: 'Én' }, ...crew.map((c) => ({ id: c.id, name: c.name }))];
 
   return (
     <Screen>
@@ -208,29 +202,19 @@ export function WorkerHome({ profile }: { profile: Profile }) {
                 ma {fmtHours(todayHours)}
               </Sub>
             </View>
-            {!openSession && (isContractor && crew.length ? crewRunning.length < crew.length + 1 : !crewRunning.length)
-              ? <Btn title="▶ Kezdés" kind="secondary" small onPress={onStart} /> : null}
-            {openSession || crewRunning.length
-              ? <Btn title={crewRunning.length ? `⏹ Befejezés (${crewRunning.length + (openSession ? 1 : 0)} fő)` : '⏹ Befejezés'} kind="danger" small onPress={stopAll} /> : null}
+            {!openSession ? <Btn title="▶ Kezdés" kind="secondary" small onPress={onStart} /> : null}
+            {openSession ? <Btn title="⏹ Befejezés" kind="danger" small onPress={stopAll} /> : null}
           </View>
-          {crewRunning.length ? <Sub>👥 Dolgoznak: {crewRunning.map((s) => workers.find((w) => w.id === s.worker_id)?.name ?? '?').join(', ')}</Sub> : null}
+          {crewRunning.length ? <Sub>👥 Az embereid közül dolgozik: {crewRunning.map((s) => workers.find((w) => w.id === s.worker_id)?.name ?? '?').join(', ')} (a munkaidejüket ők maguk kezelik)</Sub> : null}
           {startOpen && !openSession ? (
             <View style={{ gap: S.sm, paddingTop: S.sm }}>
               {activeSites.length === 0
                 ? <Sub style={{ color: C.warning }}>Nincs aktív építkezés, ahová be tudnál jelentkezni — kérdezd meg a vezetőket.</Sub>
                 : <Picker label="Melyik építkezésen dolgozol?" items={activeSites} selectedId={startSite} getId={(s) => s.id}
                     getLabel={(s) => `${s.name}${s.address ? ` · ${s.address}` : ''}`} onSelect={setStartSite} placeholder="Válassz építkezést…" />}
-              {isContractor && crew.length ? (
-                <View style={{ gap: 2 }}>
-                  <Sub style={{ fontWeight: '700' }}>Ki dolgozik?</Sub>
-                  {people.map((p) => (
-                    <Check key={p.id} checked={who.has(p.id)} onToggle={() => setWho((s) => { const n = new Set(s); if (n.has(p.id)) n.delete(p.id); else n.add(p.id); return n; })} label={p.name} />
-                  ))}
-                </View>
-              ) : null}
               <View style={{ flexDirection: 'row', gap: S.sm }}>
                 <View style={{ flex: 1 }}><Btn title="Mégse" kind="ghost" small onPress={() => setStartOpen(false)} /></View>
-                <View style={{ flex: 1 }}><Btn title="▶ Bejelentkezés" small disabled={!startSite || (isContractor && crew.length > 0 && who.size === 0)} onPress={() => startSite && startAt(startSite)} /></View>
+                <View style={{ flex: 1 }}><Btn title="▶ Bejelentkezés" small disabled={!startSite} onPress={() => startSite && startAt(startSite)} /></View>
               </View>
               {hidePay ? null : <Sub>A béred a munkaidőd alapján számolódik (órabér vagy napidíj), építkezésenként és naponta.</Sub>}
             </View>
@@ -247,6 +231,7 @@ export function WorkerHome({ profile }: { profile: Profile }) {
           </Pressable>
           {crewOpen ? (
             <View style={{ gap: 6, paddingTop: 4 }}>
+              <Sub style={{ fontSize: 11 }}>Mindenki a saját munkaidejét indítja a saját telefonján — akinek még nincs fiókja, annak küldj meghívót (📲).</Sub>
               {crew.map((c) => {
                 const today = todayISO();
                 const h = unionHours(allSessions.filter((s) => s.worker_id === c.id && localDateISO(s.started_at) === today));
