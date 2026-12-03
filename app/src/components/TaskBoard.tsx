@@ -51,6 +51,9 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
   const setFilter = (f: Filter) => { setFilterRaw(f); setQ(''); };
   const [siteId, setSiteId] = useState<string | null>(null);
   const [workerId, setWorkerId] = useState<string | null>(null);
+  // vállalkozóra szűrve az emberei pluszban hozzáadhatók (Daniel kérése): kinek mennyi van kiosztva
+  const [crewIds, setCrewIds] = useState<Set<string>>(new Set());
+  useEffect(() => { setCrewIds(new Set()); }, [workerId]);
   // Lista / Helyszín szerint: az utoljára használt elrendezés megmarad (készüléken, fiókonként)
   const view: 'list' | 'site' = usePref('taskboard:view') === 'site' ? 'site' : 'list';
   const setView = (v: 'list' | 'site') => setPref('taskboard:view', v);
@@ -76,9 +79,14 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
 
   // a chipek számai a helyszín / ember / időszak szűrővel EGYÜTT számolnak (Daniel: szűrés után is az összeset írta) —
   // csak az állapot-chip és a keresés marad ki belőle, így a szám azt mutatja, hány feladat jön a chipre koppintva
-  const inScope = (t: WorkerTask) => (!siteId || t.site_id === siteId)
-    && (!workerId || assigneesOf(t).some((a) => a.worker_id === workerId))
+  const inBase = (t: WorkerTask) => (!siteId || t.site_id === siteId)
     && (!(dFrom || dTo) || ((d) => (!dFrom || d >= dFrom) && (!dTo || d <= dTo))(taskDay(t)));
+  const selWorker = workerId ? workers.find((w) => w.id === workerId) : undefined;
+  const crew = workerId ? workers.filter((w) => w.contractor_id === workerId).sort((a, b) => wname(a).localeCompare(wname(b), 'hu')) : [];
+  const whoIds = workerId ? new Set<string>([workerId, ...crewIds]) : null;
+  const inScope = (t: WorkerTask) => inBase(t) && (!whoIds || assigneesOf(t).some((a) => whoIds.has(a.worker_id)));
+  // kinek mennyi van kiosztva: az illetőre kiosztott aktív feladatok (helyszín / időszak szűrővel, az ember-szűrő nélkül)
+  const activeOf = (wid: string) => tasks.filter((t) => inBase(t) && isActiveTask(t) && assigneesOf(t).some((a) => a.worker_id === wid)).length;
   const scoped = tasks.filter(inScope);
   const active = scoped.filter(isActiveTask);
   const counts = {
@@ -129,7 +137,7 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
       // rögzítés dátuma szerint, a legfrissebb elöl (az SOS csak kiemelést kap, nem sorrendet)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, filter, q, siteId, workerId, dFrom, dTo, assignees, running, unpricedTaskIds, workers, sites, quotes]);
+  }, [tasks, filter, q, siteId, workerId, crewIds, dFrom, dTo, assignees, running, unpricedTaskIds, workers, sites, quotes]);
 
   const row = (t: WorkerTask, showSite = true) => (
     <TaskRow key={t.id} task={t} assignees={assigneesOf(t)} materials={materials.filter((m) => m.task_id === t.id)}
@@ -182,6 +190,23 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
         </View>
       </View>
 
+      {selWorker && crew.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            <Sub style={{ marginRight: 4 }}>👥 {wname(selWorker)} ({activeOf(selWorker.id)}) emberei:</Sub>
+            {crew.map((c) => (
+              <Chip key={c.id} label={wname(c)} count={activeOf(c.id)} on={crewIds.has(c.id)}
+                onPress={() => { setCrewIds((prev) => { const n = new Set(prev); if (n.has(c.id)) n.delete(c.id); else n.add(c.id); return n; }); setLimit(PAGE); }} />
+            ))}
+            {crew.length > 1 ? (
+              <Chip label={crewIds.size === crew.length ? 'Egyik sem' : 'Mind'} count={-1} on={false}
+                onPress={() => { setCrewIds(crewIds.size === crew.length ? new Set() : new Set(crew.map((c) => c.id))); setLimit(PAGE); }} />
+            ) : null}
+          </View>
+          <Sub style={{ fontSize: 11 }}>A szám: hány aktív feladat van az illetőre kiosztva. Koppintásra az ő feladatai is bekerülnek a listába.</Sub>
+        </View>
+      ) : null}
+
       <View style={{ gap: 6 }}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
           <Sub style={{ marginRight: 4 }}>📅 Időszak:</Sub>
@@ -203,9 +228,9 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
       {q.trim() || siteId || workerId || dFrom || dTo ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, backgroundColor: C.chipBg, borderRadius: S.radiusSm, padding: 8 }}>
           <Text style={{ flex: 1, fontSize: 12, color: C.text }}>
-            Szűkítve: {[q.trim() ? `keresés „${q.trim()}”` : '', siteId ? siteName(siteId) : '', workerId ? wname(workers.find((w) => w.id === workerId)) : '', dFrom || dTo ? `időszak ${dFrom ?? '…'} – ${dTo ?? '…'}` : ''].filter(Boolean).join(' · ')}
+            Szűkítve: {[q.trim() ? `keresés „${q.trim()}”` : '', siteId ? siteName(siteId) : '', workerId ? [wname(selWorker), ...crew.filter((c) => crewIds.has(c.id)).map(wname)].join(' + ') : '', dFrom || dTo ? `időszak ${dFrom ?? '…'} – ${dTo ?? '…'}` : ''].filter(Boolean).join(' · ')}
           </Text>
-          <Btn title="✕ Szűkítés törlése" kind="ghost" small onPress={() => { setQ(''); setSiteId(null); setWorkerId(null); setDateFrom(''); setDateTo(''); setLimit(PAGE); }} />
+          <Btn title="✕ Szűkítés törlése" kind="ghost" small onPress={() => { setQ(''); setSiteId(null); setWorkerId(null); setCrewIds(new Set()); setDateFrom(''); setDateTo(''); setLimit(PAGE); }} />
         </View>
       ) : null}
 
