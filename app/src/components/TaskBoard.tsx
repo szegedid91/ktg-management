@@ -74,21 +74,27 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
   const unpricedTaskIds = useMemo(() => new Set(materials.filter((m) => !pricing.some((p) => p.material_id === m.id)).map((m) => m.task_id)), [materials, pricing]);
   const assigneesOf = (t: WorkerTask) => assignees.filter((a) => a.task_id === t.id);
 
-  const active = tasks.filter(isActiveTask);
+  // a chipek számai a helyszín / ember / időszak szűrővel EGYÜTT számolnak (Daniel: szűrés után is az összeset írta) —
+  // csak az állapot-chip és a keresés marad ki belőle, így a szám azt mutatja, hány feladat jön a chipre koppintva
+  const inScope = (t: WorkerTask) => (!siteId || t.site_id === siteId)
+    && (!workerId || assigneesOf(t).some((a) => a.worker_id === workerId))
+    && (!(dFrom || dTo) || ((d) => (!dFrom || d >= dFrom) && (!dTo || d <= dTo))(taskDay(t)));
+  const scoped = tasks.filter(inScope);
+  const active = scoped.filter(isActiveTask);
   const counts = {
     active: active.length,
     unassigned: active.filter((t) => assigneesOf(t).length === 0).length,
     assigned: active.filter((t) => t.status === 'assigned' && assigneesOf(t).length > 0).length,
     acknowledged: active.filter((t) => t.status === 'acknowledged').length,
     running: active.filter((t) => running.has(t.id)).length,
-    unpriced: tasks.filter((t) => unpricedTaskIds.has(t.id)).length,
+    unpriced: scoped.filter((t) => unpricedTaskIds.has(t.id)).length,
     priority: active.filter((t) => t.priority > 0).length,
     quote: active.filter(hasOpenQuote).length,
     overdue: active.filter((t) => isOverdue(t, todayISO())).length,
-    done: tasks.filter((t) => t.status === 'done').length,
-    failed: tasks.filter(isFailedOpen).length,
-    failed_closed: tasks.filter((t) => t.status === 'failed' && !!t.closed_at).length,
-    all: tasks.length,
+    done: scoped.filter((t) => t.status === 'done').length,
+    failed: scoped.filter(isFailedOpen).length,
+    failed_closed: scoped.filter((t) => t.status === 'failed' && !!t.closed_at).length,
+    all: scoped.length,
   };
 
   const filtered = useMemo(() => {
@@ -113,9 +119,7 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
           default: return true;
         }
       })
-      .filter((t) => !siteId || t.site_id === siteId)
-      .filter((t) => !workerId || assigneesOf(t).some((a) => a.worker_id === workerId))
-      .filter((t) => { if (!dFrom && !dTo) return true; const d = taskDay(t); return (!dFrom || d >= dFrom) && (!dTo || d <= dTo); })
+      .filter(inScope)
       .filter((t) => {
         if (!needle) return true;
         const names = assigneesOf(t).map((a) => wname(workers.find((w) => w.id === a.worker_id))).join(' ');
