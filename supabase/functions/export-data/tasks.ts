@@ -115,7 +115,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
   const toTs = dayMax ? new Date(new Date(dayMax).getTime() + 2 * 86400000).toISOString() : null;
   const [sites, workers, assignees, sessions, attendance, materials, pricing, finance, quotedTasks] = await Promise.all([
     fetchAll(() => supabase.from('sites').select('id, name, address')),
-    fetchAll(() => supabase.from('workers').select('id, name')),
+    fetchAll(() => supabase.from('workers').select('id, name, contractor_id, deleted_at')),
     idList.length ? inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_note, bill_hours, bill_callouts, bill_items').is('deleted_at', null).in('task_id', c)) : [],
     workerIds.length && fromTs && toTs
       ? fetchAll(() => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('worker_id', workerIds).gte('started_at', fromTs).lte('started_at', toTs))
@@ -139,6 +139,16 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
   const siteOf = new Map<string, { name: string; address: string }>((sites ?? []).map((s: any) => [s.id, { name: s.name, address: s.address ?? '' }]));
   const workerName = new Map<string, string>((workers ?? []).map((w: any) => [w.id, w.name]));
   const nameOf = (id: string | null) => (id ? (workerName.get(id) ?? '?') : '');
+  // Páros szabály (Daniel, 2026-12-06): ahol a vállalkozónak pontosan egy (élő) embere van — Leopold László ↔ Kerti Viktor —,
+  // a kettő mindig együtt dolgozik. Ha egy napon csak az egyikük rögzített munkaidőt a feladaton, az ÜGYFÉL FELÉ a másik órái
+  // is mennek (ugyanannyi), a kiszállás viszont nem duplázódik (egy autóval jönnek). A bér-oldalt (wages.ts, attendance) nem
+  // érinti. Két vagy több emberes vállalkozó (Rádi Attila) nem páros.
+  const partnerOf = new Map<string, string>();
+  {
+    const crew = new Map<string, string[]>();
+    for (const w of workers ?? []) if (w.contractor_id && !w.deleted_at) crew.set(w.contractor_id, [...(crew.get(w.contractor_id) ?? []), w.id]);
+    for (const [boss, members] of crew) if (members.length === 1) { partnerOf.set(boss, members[0]); partnerOf.set(members[0], boss); }
+  }
   const resaleOf = new Map<string, number>((pricing ?? []).map((p: any) => [p.material_id, Number(p.resale_net)]));
   const invoiceOf = new Map<string, number | null>((finance ?? []).map((x: any) => [x.task_id, x.invoice_net == null ? null : Number(x.invoice_net)]));
   const by = <T extends { task_id: string }>(rows: T[] | null) => {
@@ -270,14 +280,27 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
       // megkezdett órák: minden megkezdett óra teljes óra, naponként kerekítve (Daniel szabálya az ügyfél felé is);
       // ahol nincs könyvelt nap (pl. elfogadott ajánlat), a feladaton töltött idő naponként kerekítve
       const up = (h: number) => (h > 0 ? Math.ceil(Math.round(h * 1e4) / 1e4) : 0);
-      let startedHours = myAtt.reduce((a, x) => a + up(x.hours), 0);
-      if (startedHours <= 0) {
+      const dayStarted = new Map<string, number>();
+      for (const x of myAtt) dayStarted.set(x.row.work_date, (dayStarted.get(x.row.work_date) ?? 0) + up(x.hours));
+      if ([...dayStarted.values()].reduce((a, h) => a + h, 0) <= 0) {
+        dayStarted.clear();
         const perDay = new Map<string, number>();
         for (const x of ses.filter((q: any) => q.worker_id === wid)) {
           const d = budDay(x.started_at);
           perDay.set(d, (perDay.get(d) ?? 0) + (new Date(x.ended_at).getTime() - new Date(x.started_at).getTime()) / 3600000);
         }
-        startedHours = [...perDay.values()].reduce((a, h) => a + up(h), 0);
+        for (const [d, h] of perDay) dayStarted.set(d, up(h));
+      }
+      let startedHours = [...dayStarted.values()].reduce((a, h) => a + h, 0);
+      // páros szabály (lásd partnerOf): a napok, amelyeken a párja ezen a feladaton nem rögzített munkaidőt (és nincs rá
+      // könyvelt napja sem) → az ő megkezdett órái a párnak is mennek az ügyfél felé
+      const partner = wid ? partnerOf.get(wid) : undefined;
+      if (partner) {
+        const partnerDays = new Set<string>([
+          ...ses.filter((q: any) => q.worker_id === partner).map((q: any) => budDay(q.started_at)),
+          ...att.filter((a) => a.row.worker_id === partner).map((a) => String(a.row.work_date)),
+        ]);
+        startedHours += [...dayStarted].filter(([d]) => !partnerDays.has(d)).reduce((a, [, h]) => a + h, 0);
       }
       // kiszállás az ügyfél felé (lásd bearerByDay): helyszín-naponként egy, ha ezen a feladaton kezdett aznap ott elsőként
       const myDays = [...new Set(ses.filter((x: any) => x.worker_id === wid).map((x: any) => dayKey(x.worker_id, x.site_id, budDay(x.started_at))))];

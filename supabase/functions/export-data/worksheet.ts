@@ -128,7 +128,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, notes, profiles, settings] = await Promise.all([
     inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null).in('id', c)),
     fetchAll(() => supabase.from('sites').select('id, name, address')),
-    fetchAll(() => supabase.from('workers').select('id, name, contractor_id')),
+    fetchAll(() => supabase.from('workers').select('id, name, contractor_id, deleted_at')),
     inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items, bill_hours, bill_callouts').is('deleted_at', null).in('task_id', c)),
     inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
     inChunks((c) => supabase.from('task_materials').select('id, task_id, worker_id, amount, note, quantity, unit, created_at').is('deleted_at', null).in('task_id', c)),
@@ -144,6 +144,15 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const siteOf = new Map<string, any>((sites ?? []).map((s: any) => [s.id, s]));
   const nameOf = new Map<string, string>((workers ?? []).map((w: any) => [w.id, w.name]));
   const bossOf = new Map<string, string>((workers ?? []).filter((w: any) => w.contractor_id).map((w: any) => [w.id, w.contractor_id]));
+  // Páros szabály (Daniel, 2026-12-06): ahol a vállalkozónak pontosan egy (élő) embere van — Leopold László ↔ Kerti Viktor —,
+  // a kettő mindig együtt dolgozik: ha egy napon csak az egyikük rögzített munkaidőt a feladaton, a lapra a másik is ugyanazzal
+  // az idősávval kerül (virtuális menet: név, Naponként sáv, elszámolt óra), kiszállást viszont nem ad. Ugyanaz, mint tasks.ts partnerOf.
+  const partnerOf = new Map<string, string>();
+  {
+    const crew = new Map<string, string[]>();
+    for (const w of workers ?? []) if (w.contractor_id && !w.deleted_at) crew.set(w.contractor_id, [...(crew.get(w.contractor_id) ?? []), w.id]);
+    for (const [boss, members] of crew) if (members.length === 1) { partnerOf.set(boss, members[0]); partnerOf.set(members[0], boss); }
+  }
   const resaleOf = new Map<string, number>((pricing ?? []).map((p: any) => [p.material_id, Number(p.resale_net)]));
   const workerUser = new Set((profiles ?? []).filter((p: any) => p.worker_id).map((p: any) => p.id));
   const by = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows ?? []) m.set(r.task_id, [...(m.get(r.task_id) ?? []), r]); return m; };
@@ -180,7 +189,12 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const t = taskOf.get(id);
     if (!t) continue;
     const site = siteOf.get(t.site_id);
-    const ses = (sesBy.get(t.id) ?? []).sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)));
+    const sesReal = (sesBy.get(t.id) ?? []).sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)));
+    // páros szabály (partnerOf): a pár virtuális menetei azokra a napokra, amelyeken ő nem rögzített ezen a feladaton
+    const ses = [...sesReal, ...sesReal.flatMap((s: any) => {
+      const p = partnerOf.get(s.worker_id);
+      return p && !sesReal.some((q: any) => q.worker_id === p && budDay(q.started_at) === budDay(s.started_at)) ? [{ ...s, worker_id: p, virtual: true }] : [];
+    })].sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)) || (a.virtual ? 1 : 0) - (b.virtual ? 1 : 0));
     const ass = assBy.get(t.id) ?? [];
     const whoIds = [...new Set<string>([...ass.map((a: any) => a.worker_id), ...ses.map((s: any) => s.worker_id)])];
     const days = [...new Set(ses.map((s: any) => budDay(s.started_at)))].sort();
@@ -194,15 +208,23 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const declared = ass.map((a: any) => (a.bill_hours != null ? Number(a.bill_hours) : null)).filter((x: number | null): x is number => x != null);
     // a mért idő MUNKAVÁLLALÓNKÉNT és naponként felfelé kerekítve (minden megkezdett óra teljes óra) — ugyanúgy, mint az
     // elszámolás-Excel „Munkaóra” sora (tasks.ts startedHours), hogy a két szám egyezzen
+    // az átfedő menetek egyesítve (kétszer rögzített időszak ne számítson duplán — ugyanúgy, mint tasks.ts unionMs)
     const perWorkerDay = new Map<string, number>();
-    for (const s of ses) { const k = `${s.worker_id}|${budDay(s.started_at)}`; perWorkerDay.set(k, (perWorkerDay.get(k) ?? 0) + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000); }
+    { const grp = new Map<string, any[]>();
+      for (const s of ses) { const k = `${s.worker_id}|${budDay(s.started_at)}`; grp.set(k, [...(grp.get(k) ?? []), s]); }
+      for (const [k, list] of grp) {
+        const iv = list.map((x: any) => [new Date(x.started_at).getTime(), new Date(x.ended_at).getTime()] as [number, number]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+        let total = 0, curS = -1, curE = -1;
+        for (const [a, b] of iv) { if (curE < 0 || a > curE) { if (curE >= 0) total += curE - curS; curS = a; curE = b; } else if (b > curE) curE = b; }
+        perWorkerDay.set(k, (curE >= 0 ? total + (curE - curS) : total) / 3600000);
+      } }
     // a lapon sincs tört óra: az Excelből jövő és a készre jelentéskor megadott szám is felfelé kerekítve (11,34 → 12)
     const hours = ov?.hours != null ? upH(ov.hours) : (declared.length ? declared.reduce((a: number, b: number) => a + upH(b), 0) : [...perWorkerDay.values()].reduce((a, h) => a + upH(h), 0));
     // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám,
     // különben a mért munkaidőből: munkavállaló × helyszín × nap egyszer, ha ezen a feladaton kezdett aznap ott elsőként —
     // a munkavállaló bér-oldali kiszállási díjától függetlenül (Daniel szabálya, 2026-12-06; ugyanaz, mint tasks.ts startedCallouts)
     const declaredCallouts = ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null);
-    const sesCallouts = [...new Set(ses.map((s: any) => `${s.worker_id}|${s.site_id ?? ''}|${budDay(s.started_at)}`))].filter((k) => {
+    const sesCallouts = [...new Set(ses.filter((s: any) => !s.virtual).map((s: any) => `${s.worker_id}|${s.site_id ?? ''}|${budDay(s.started_at)}`))].filter((k) => {
       const [w, siteK, day] = k.split('|');
       const first = allSes.filter((x: any) => x.worker_id === w && String(x.site_id ?? '') === siteK && budDay(x.started_at) === day && x.task_id)
         .sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
