@@ -138,6 +138,15 @@ export default function NewTask() {
     if (!title.trim()) { notify('Hiba', 'Adj címet a feladatnak.'); return; }
     if (!site) { notify('Helyszín kell', 'A bér (munkaidő, ajánlat) építkezésenként képződik — válassz helyszínt a feladathoz.'); return; }
     if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) { notify('Határidő', 'A határidőt ÉÉÉÉ-HH-NN formában add meg.'); return; }
+    // egy sorszámon csak egy élő feladat lehet (Daniel szabálya, 2026-12-06) — a szerver is tiltja (trg_task_code_unique)
+    const c = code.trim().toLowerCase();
+    const dup = c ? allTasksAll.find((t) => String(t.code ?? '').trim().toLowerCase() === c) : undefined;
+    if (dup) {
+      const st = dup.status === 'done' ? 'kész' : dup.status === 'failed' ? 'nem sikerült' : dup.status === 'cancelled' ? 'visszavonva' : dup.status === 'assigned' ? 'kiadva' : 'folyamatban';
+      const open = await confirmDialog('Ez a sorszám már létezik', `${code.trim()}: „${dup.title.slice(0, 80)}” (kiadva ${hd(dup.created_at)}, ${st}). Ugyanarra a sorszámra nem adható ki másik feladat — nyisd meg a meglévőt, vagy ha le van zárva, ott nyisd újra.`, 'Megnyitom', false, 'Vissza');
+      if (open) router.replace(`/task/${dup.id}`);
+      return;
+    }
     // 2026-10-18: Lukinál néha kód nélkül ment fel a feladat, pedig úgy tudta, kiválasztotta (a lista
     // koppintása telefonon elveszhet) — kód nélkül csak kifejezett megerősítéssel mentünk
     if (!itemCode && itemCodes.length > 0) {
