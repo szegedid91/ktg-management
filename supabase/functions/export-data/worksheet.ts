@@ -197,8 +197,17 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     for (const s of ses) { const k = `${s.worker_id}|${budDay(s.started_at)}`; perWorkerDay.set(k, (perWorkerDay.get(k) ?? 0) + (new Date(s.ended_at).getTime() - new Date(s.started_at).getTime()) / 3600000); }
     // a lapon sincs tört óra: az Excelből jövő és a készre jelentéskor megadott szám is felfelé kerekítve (11,34 → 12)
     const hours = ov?.hours != null ? upH(ov.hours) : (declared.length ? declared.reduce((a: number, b: number) => a + upH(b), 0) : [...perWorkerDay.values()].reduce((a, h) => a + upH(h), 0));
-    // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám
-    const callouts = ov ? Number(ov.callouts ?? 0) : ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null).reduce((a: number, b: number) => a + b, 0);
+    // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám,
+    // különben a mért munkaidőből: munkavállaló × helyszín × nap egyszer, ha ezen a feladaton kezdett aznap ott elsőként —
+    // a munkavállaló bér-oldali kiszállási díjától függetlenül (Daniel szabálya, 2026-12-06; ugyanaz, mint tasks.ts startedCallouts)
+    const declaredCallouts = ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null);
+    const sesCallouts = [...new Set(ses.map((s: any) => `${s.worker_id}|${s.site_id ?? ''}|${budDay(s.started_at)}`))].filter((k) => {
+      const [w, siteK, day] = k.split('|');
+      const first = allSes.filter((x: any) => x.worker_id === w && String(x.site_id ?? '') === siteK && budDay(x.started_at) === day && x.task_id)
+        .sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
+      return first && first.task_id === t.id;
+    }).length;
+    const callouts = ov ? Number(ov.callouts ?? 0) : (declaredCallouts.length ? declaredCallouts.reduce((a: number, b: number) => a + b, 0) : sesCallouts);
     // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás
     // van; különben az app szabálya (az aznap ugyanott, ugyanattól a munkavállalótól elsőként kezdett feladat).
     const bearers: string[] = []; let bearerFromXlsx = false;

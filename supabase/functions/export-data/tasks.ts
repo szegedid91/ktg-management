@@ -211,6 +211,14 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     return out.sort((x, y) => x.row.work_date.localeCompare(y.row.work_date));
   };
   const sharesOf = new Map<string, Share[]>(list.map((t) => [t.id, taskShares(t.id)]));
+  // az ügyfél felé a kiszállás: munkavállaló × helyszín × nap egyszer, az aznap ott elsőként kezdett feladaton — a
+  // munkavállaló saját (bér-oldali) kiszállási díjától FÜGGETLENÜL (Daniel szabálya, 2026-12-06: eddig akinek a bérében
+  // nem volt kiszállási díj, annál az ügyfél felé sem ment kiszállás)
+  const bearerByDay = new Map<string, string>();
+  for (const [k, dayList] of sesByDay) {
+    const first = dayList.filter((x: any) => x.task_id && !quoted.has(x.task_id)).sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
+    if (first) bearerByDay.set(k, first.task_id);
+  }
 
   // egy sor = egy feladat egy munkavállalóval (a vállalkozó emberei külön sorban); a feladat-szintű
   // értékek (elfogadott ajánlat bére, továbbszámlázott anyag, kiszámlázott, haszon) az első soron állnak
@@ -219,6 +227,8 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     wage: number; callout: number; matCost: number; cost: number; matResale: number; invoice: number | null; profit: number | null;
     created: string; done: string; siteId: string; doneNote: string; periodDay: string;
     wid: string; calloutCount: number; mats: any[];
+    /** kiszállások az ügyfél felé: a munkavállaló helyszín-napjai, ahol ez a feladat az aznap ott elsőként kezdett (+ a kézzel erre a feladatra könyvelt napok) */
+    startedCallouts: number;
     /** megkezdett órák (munkavállalónként és naponként felfelé kerekítve) — az ügyfél felé ezt számlázzuk */
     startedHours: number;
     /** a készre jelentéskor jóváhagyott (vagy a vezető által beállított) elszámolási adatok — ha megvannak,
@@ -269,6 +279,10 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
         }
         startedHours = [...perDay.values()].reduce((a, h) => a + up(h), 0);
       }
+      // kiszállás az ügyfél felé (lásd bearerByDay): helyszín-naponként egy, ha ezen a feladaton kezdett aznap ott elsőként
+      const myDays = [...new Set(ses.filter((x: any) => x.worker_id === wid).map((x: any) => dayKey(x.worker_id, x.site_id, budDay(x.started_at))))];
+      const startedCallouts = myDays.filter((k) => bearerByDay.get(k) === t.id).length
+        + myAtt.filter((a) => a.row.source !== 'session' && a.row.task_id === t.id).length;
       // anyag: a munkavállaló saját tételei; a vezető által (munkavállaló nélkül) rögzített tétel az első soron
       const myMats = mats.filter((m: any) => m.worker_id === wid || (first && !m.worker_id));
       const matCost = myMats.reduce((a, m) => a + Number(m.amount), 0);
@@ -281,7 +295,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
         .map((x: any) => ({ label: String(x?.label ?? '').slice(0, 200), hours: Number(x?.hours) }))
         .filter((x: any) => x.label && Number.isFinite(x.hours) && x.hours > 0);
       return { ...base, first, worker: wid ? nameOf(wid) : '', hours, wage, callout, matCost, cost, doneNote,
-        wid: wid ?? '', calloutCount: myAtt.filter((x) => x.callout > 0).length, mats: myMats, startedHours,
+        wid: wid ?? '', calloutCount: myAtt.filter((x) => x.callout > 0).length, mats: myMats, startedHours, startedCallouts,
         billHours: myAss?.bill_hours != null ? Number(myAss.bill_hours) : null,
         billCallouts: myAss?.bill_callouts != null ? Number(myAss.bill_callouts) : null, billItems,
         matResale: first ? matResale : 0, invoice: first ? invoice : null, profit: null };
@@ -297,7 +311,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     'Munkaóra': r.hours, 'Munkabér (Ft)': r.wage, 'Kiszállás (Ft)': r.callout, 'Anyagköltség (Ft)': r.matCost, 'Összes költség (Ft)': r.cost,
     'Anyag továbbszámlázva (Ft)': r.first ? r.matResale : '', 'Kiszámlázott (Ft)': r.invoice ?? '', 'Haszon (Ft)': r.profit ?? '',
     'Kiadva': r.created, 'Elkészült': r.done, 'Miért tartott ennyi ideig': r.doneNote,
-    'Ügyfélnek: munkaóra': upH(r.billHours ?? r.startedHours), 'Ügyfélnek: kiszállás (alkalom)': r.billCallouts ?? r.calloutCount,
+    'Ügyfélnek: munkaóra': upH(r.billHours ?? r.startedHours), 'Ügyfélnek: kiszállás (alkalom)': r.billCallouts ?? r.startedCallouts,
     'Munkavállaló megadta': r.billHours != null ? 'igen' : 'nem',
     'Tételes bontás': r.billItems.map((x) => `${x.label}: ${String(x.hours).replace('.', ',')} óra`).join('; '),
   }));
@@ -308,7 +322,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     'Munkaóra': r2(sum((r) => r.hours)), 'Munkabér (Ft)': sum((r) => r.wage), 'Kiszállás (Ft)': sum((r) => r.callout),
     'Anyagköltség (Ft)': sum((r) => r.matCost), 'Összes költség (Ft)': sum((r) => r.cost), 'Anyag továbbszámlázva (Ft)': sum((r) => r.matResale),
     'Kiszámlázott (Ft)': sum((r) => r.invoice ?? 0), 'Haszon (Ft)': sum((r) => r.profit ?? 0), 'Kiadva': '', 'Elkészült': '', 'Miért tartott ennyi ideig': '',
-    'Ügyfélnek: munkaóra': sum((r) => upH(r.billHours ?? r.startedHours)), 'Ügyfélnek: kiszállás (alkalom)': sum((r) => r.billCallouts ?? r.calloutCount),
+    'Ügyfélnek: munkaóra': sum((r) => upH(r.billHours ?? r.startedHours)), 'Ügyfélnek: kiszállás (alkalom)': sum((r) => r.billCallouts ?? r.startedCallouts),
     'Munkavállaló megadta': '', 'Tételes bontás': '',
   });
 
@@ -386,7 +400,7 @@ function settlementSheet(groups: any[][], hourly: number, callout: number, resal
     // Daniel szabálya: az ügyfél felé NINCS tört óra — minden megkezdett óra teljes óra (11,34 → 12), a készre
     // jelentéskor megadott szám is felfelé kerekítve
     const hours = rs.reduce((a, r) => a + upH(r.billHours ?? r.startedHours ?? r.hours), 0);
-    const calloutN = rs.reduce((a, r) => a + (r.billCallouts ?? r.calloutCount), 0);
+    const calloutN = rs.reduce((a, r) => a + (r.billCallouts ?? r.startedCallouts), 0);
     // tételes bontás (több külön munka egy sorszám alatt): azonos tételek óráit összeadjuk
     const itemHours = new Map<string, number>();
     for (const r of rs) for (const it of (r.billItems ?? [])) itemHours.set(it.label, (itemHours.get(it.label) ?? 0) + it.hours);
