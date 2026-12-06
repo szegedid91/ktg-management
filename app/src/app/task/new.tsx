@@ -7,7 +7,7 @@ import { useLocalSearchParams, router } from 'expo-router';
 import { smartBack } from '../../lib/nav';
 import { Screen, Card, H2, Sub, Input, Btn, Picker, Check, Empty } from '../../ui/kit';
 import { useTable } from '../../lib/hooks';
-import { insertRow, newId, getCurrentUserId as currentUser } from '../../lib/repo';
+import { insertRow, newId, getCurrentUserId as currentUser, updateRow } from '../../lib/repo';
 import { getCurrentUserId } from '../../lib/repo';
 import { notify, confirmDialog } from '../../lib/dialogs';
 import { pickPhotos, uploadTaskPhoto, PickedPhoto } from '../../lib/photo';
@@ -143,7 +143,30 @@ export default function NewTask() {
     const dup = c ? allTasksAll.find((t) => String(t.code ?? '').trim().toLowerCase() === c) : undefined;
     if (dup) {
       const st = dup.status === 'done' ? 'kész' : dup.status === 'failed' ? 'nem sikerült' : dup.status === 'cancelled' ? 'visszavonva' : dup.status === 'assigned' ? 'kiadva' : 'folyamatban';
-      const open = await confirmDialog('Ez a sorszám már létezik', `${code.trim()}: „${dup.title.slice(0, 80)}” (kiadva ${hd(dup.created_at)}, ${st}). Ugyanarra a sorszámra nem adható ki másik feladat — nyisd meg a meglévőt, vagy ha le van zárva, ott nyisd újra.`, 'Megnyitom', false, 'Vissza');
+      const closed = dup.status === 'done' || dup.status === 'cancelled' || (dup.status === 'failed' && !!dup.closed_at);
+      // az ügyfél néha ugyanazt a hibajegyet újra beküldi: ilyenkor a mostani szöveg és a fotók a meglévő feladathoz
+      // kerülnek megjegyzésként (új feladat nem jön létre); ha a meglévő le van zárva, a feladat oldalán újranyitható
+      const attach = await confirmDialog('Ez a sorszám már létezik',
+        `${code.trim()}: „${dup.title.slice(0, 80)}” (kiadva ${hd(dup.created_at)}, ${st}).\n\nHa ugyanazt a hibajegyet küldték be újra, csatold a meglévő feladathoz: a mostani szöveg és a fotók megjegyzésként odakerülnek, új feladat nem jön létre.`,
+        '📎 Csatolom a meglévőhöz', false, 'Nem');
+      if (attach) {
+        setSaving(true);
+        const paths: string[] = []; let fails = 0;
+        for (const ph of photos) { try { paths.push(await uploadTaskPhoto(ph.base64, `${dup.id}/brief`)); } catch { fails++; } }
+        const t = title.trim(), d = details.trim();
+        const body = `📎 Újra beküldött hibajegy (${hd(todayISO())})${t && t !== dup.title ? `: ${t}` : ''}${d && d !== (dup.details ?? '') ? `\n${d}` : ''}`;
+        insertRow('task_notes', { task_id: dup.id, body, visible_to_workers: true, created_by: getCurrentUserId() });
+        const patch: Record<string, unknown> = {};
+        if (paths.length) patch.photo_paths = [...(dup.photo_paths ?? []), ...paths];
+        if (priority && !(dup.priority > 0)) patch.priority = 1;
+        if (Object.keys(patch).length) updateRow('worker_tasks', dup.id, patch);
+        setSaving(false);
+        if (fails) notify('Fotó', `${fails} fotót nem sikerült feltölteni (internet?).`);
+        notify('Csatolva 📎', `A bejelentés a meglévő ${code.trim()} feladathoz került megjegyzésként.${closed ? ' A feladat le van zárva — a feladat oldalán az „Újranyitás” gombbal adhatod vissza a munkavállalónak.' : ''}`);
+        router.replace(`/task/${dup.id}`);
+        return;
+      }
+      const open = await confirmDialog('Ez a sorszám már létezik', 'Ugyanarra a sorszámra nem adható ki másik feladat. Megnyitod a meglévőt?', 'Megnyitom', false, 'Vissza');
       if (open) router.replace(`/task/${dup.id}`);
       return;
     }
