@@ -128,7 +128,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, notes, profiles, settings] = await Promise.all([
     inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null).in('id', c)),
     fetchAll(() => supabase.from('sites').select('id, name, address')),
-    fetchAll(() => supabase.from('workers').select('id, name')),
+    fetchAll(() => supabase.from('workers').select('id, name, contractor_id')),
     inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items, bill_hours, bill_callouts').is('deleted_at', null).in('task_id', c)),
     inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
     inChunks((c) => supabase.from('task_materials').select('id, task_id, worker_id, amount, note, quantity, unit, created_at').is('deleted_at', null).in('task_id', c)),
@@ -143,6 +143,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const tasks = (tasksRaw as any[]).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
   const siteOf = new Map<string, any>((sites ?? []).map((s: any) => [s.id, s]));
   const nameOf = new Map<string, string>((workers ?? []).map((w: any) => [w.id, w.name]));
+  const bossOf = new Map<string, string>((workers ?? []).filter((w: any) => w.contractor_id).map((w: any) => [w.id, w.contractor_id]));
   const resaleOf = new Map<string, number>((pricing ?? []).map((p: any) => [p.material_id, Number(p.resale_net)]));
   const workerUser = new Set((profiles ?? []).filter((p: any) => p.worker_id).map((p: any) => p.id));
   const by = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows ?? []) m.set(r.task_id, [...(m.get(r.task_id) ?? []), r]); return m; };
@@ -230,7 +231,10 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     // a szerelő(k) neve: aki munkaidőt rögzített (kezdés sorrendjében), különben a kiosztottak — a workers.name mező,
     // azaz a rendes név (a becenév sosem kerül a lapra); az ügyfél így látja, hány ember dolgozott párhuzamosan
     const sesWho = [...new Set<string>(ses.map((s: any) => s.worker_id))];
-    const mechanics = (sesWho.length ? sesWho : whoIds).map((id) => nameOf.get(id) ?? '?').join(', ');
+    // a vállalkozó embere mellett a vállalkozó neve is (Daniel szabálya, 2026-12-06: Kerti Viktor sosem egyedül van, ilyenkor
+    // Leopold László is a lapra kerül) — a munkaidő-sávok (Naponként) maradnak a mért idők, csak a névsor bővül
+    const withBoss = (ids: string[]) => ids.flatMap((id) => { const b = bossOf.get(id); return b && !ids.includes(b) ? [id, b] : [id]; }).filter((x, i, a) => a.indexOf(x) === i);
+    const mechanics = withBoss(sesWho.length ? sesWho : whoIds).map((id) => nameOf.get(id) ?? '?').join(', ');
     // naponként és szerelőnként az idősáv — több napos vagy több emberes munkánál (így az átfedő idősávok érthetők)
     const perDay = days.length > 1 || sesWho.length > 1
       ? days.map((d) => {
