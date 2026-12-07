@@ -2,9 +2,9 @@
 // (2026-11-26, „KARBANTARTÁSI MUNKALAP — Munkavégzési és anyagfelhasználási nyilvántartás”) alapján, feladatonként
 // egy A4-es lap, a munkavállalók által az appban rögzített adatokból:
 //  munka kódja (+ SOS), dátum, munkavégző, munkaterület / cím, munka kezdése–befejezése (munkamenetek),
-//  elvégzett munkálatok (feladat címe, tételes bontás, készre jelentés leírása) és állapot,
-//  felhasznált anyagok (megnevezés, mennyiség, egység, ár), egyéb megjegyzések (a munkavállalók megjegyzései,
-//  nem sikerült ok). Egy feladatra PDF, több feladatra ZIP (feladatonként egy PDF).
+//  elvégzett munkálatok (feladat címe, tételes bontás) és állapot, felhasznált anyagok (megnevezés, mennyiség,
+//  egység, ár). Megjegyzés NEM kerül a lapra (Daniel, 2026-12-07): a jegyzetek, a készre jelentés szövege és a
+//  „nem sikerült” indok belső infók — a 4. szakasz üres doboz. Egy feladatra PDF, több feladatra ZIP.
 
 import { PDFDocument, rgb, StandardFonts, PDFFont, PDFPage } from 'npm:pdf-lib@1.17.1';
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
@@ -61,7 +61,7 @@ export async function exportWorksheets(supabase: any, f: WorksheetFilter, json: 
   if (f.items && f.items.length) return await worksheetFiles(supabase, f.items, json);
   const codes = parseCodes(f.code).map((k) => k.toLowerCase());
   const q = () => {
-    let tq = supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null);
+    let tq = supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at').is('deleted_at', null);
     if (f.taskId) tq = tq.eq('id', f.taskId);
     if (f.siteId) tq = tq.eq('site_id', f.siteId);
     if (f.excludeUploaded) tq = tq.is('uploaded_at', null);
@@ -128,16 +128,16 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     for (let i = 0; i < ids.length; i += 200) out.push(...await fetchAll(() => build(ids.slice(i, i + 200))));
     return out;
   };
-  const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, notes, profiles, settings] = await Promise.all([
-    inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null).in('id', c)),
+  // A lapra NEM kerül megjegyzés (Daniel szabálya, 2026-12-07): sem a feladat jegyzetei (task_notes), sem a készre jelentéskor írt
+  // megjegyzés (done_note), sem a „nem sikerült” indok — ezek belső infók az appban. A 4. szakasz üres doboz marad (a nyomtatvány része).
+  const [tasksRaw, sites, workers, assignees, sessions, materials, pricing, settings] = await Promise.all([
+    inChunks((c) => supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at').is('deleted_at', null).in('id', c)),
     fetchAll(() => supabase.from('sites').select('id, name, address')),
     fetchAll(() => supabase.from('workers').select('id, name, contractor_id, deleted_at')),
     inChunks((c) => supabase.from('task_assignees').select('id, task_id, worker_id, done_at, done_note, bill_items, bill_hours, bill_callouts').is('deleted_at', null).in('task_id', c)),
     inChunks((c) => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('task_id', c)),
     inChunks((c) => supabase.from('task_materials').select('id, task_id, worker_id, amount, note, quantity, unit, created_at').is('deleted_at', null).in('task_id', c)),
     fetchAll(() => supabase.from('task_material_pricing').select('id, material_id, resale_net').is('deleted_at', null)),
-    inChunks((c) => supabase.from('task_notes').select('id, task_id, body, created_by, created_at, visible_to_workers').is('deleted_at', null).in('task_id', c)),
-    fetchAll(() => supabase.from('profiles').select('id, worker_id')),
     supabase.from('app_settings').select('worksheet_worker_name').eq('id', 1).maybeSingle(),
   ]);
   // a „Munkavégző neve” mezőbe a Beállításokban megadott (cég)név, ha van — minden lapra ugyanaz
@@ -157,9 +157,8 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     for (const [boss, members] of crew) if (members.length === 1) { partnerOf.set(boss, members[0]); partnerOf.set(members[0], boss); }
   }
   const resaleOf = new Map<string, number>((pricing ?? []).map((p: any) => [p.material_id, Number(p.resale_net)]));
-  const workerUser = new Set((profiles ?? []).filter((p: any) => p.worker_id).map((p: any) => p.id));
   const by = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows ?? []) m.set(r.task_id, [...(m.get(r.task_id) ?? []), r]); return m; };
-  const assBy = by(assignees), sesBy = by(sessions), matBy = by(materials), noteBy = by(notes);
+  const assBy = by(assignees), sesBy = by(sessions), matBy = by(materials);
   // a kiszállási díj naponta egyszer jár (munkavállaló × helyszín × nap): az aznap ott ELSŐKÉNT kezdett feladaté
   // (ugyanaz a szabály, mint az elszámolásban — tasks.ts taskShares). Ehhez az érintett munkavállalók aznapi többi
   // menete is kell (más feladatokon), hogy a 0 kiszállású lapra odaírhassuk, melyik feladatnál van felszámolva.
@@ -202,9 +201,9 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     const whoIds = [...new Set<string>([...ass.map((a: any) => a.worker_id), ...ses.map((s: any) => s.worker_id)])];
     const days = [...new Set(ses.map((s: any) => budDay(s.started_at)))].sort();
     const items = ass.flatMap((a: any) => (Array.isArray(a.bill_items) ? a.bill_items : []).map((x: any) => String(x?.label ?? '').trim()).filter((x: string) => x));
-    const doneNotes = ass.map((a: any) => String(a.done_note ?? '').trim()).filter((x: string) => x);
     const state = t.status === 'done' ? 'KÉSZ' : t.status === 'failed' ? 'NEM SIKERÜLT' : t.status === 'cancelled' ? 'VISSZAVONVA' : 'FOLYAMATBAN';
-    const works: string[] = [String(t.title ?? '').replace(/\s+/g, ' ').trim(), ...items, ...doneNotes.filter((d: string) => !items.includes(d))].filter((x, i, arr) => x && arr.indexOf(x) === i);
+    // elvégzett munkák: a bejelentés szövege + a készre jelentéskor kipipált tételek; a szabad szöveges megjegyzés (done_note) nem
+    const works: string[] = [String(t.title ?? '').replace(/\s+/g, ' ').trim(), ...items].filter((x, i, arr) => x && arr.indexOf(x) === i);
     const mats = (matBy.get(t.id) ?? []).sort((a: any, b: any) => String(a.created_at).localeCompare(String(b.created_at)));
     const ov = overrides.get(t.id);
     // elszámolt munkaóra: az Excelből, különben a készre jelentéskor megadott, különben a mért idő naponként felfelé kerekítve
@@ -268,11 +267,6 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
           return `${hd(d)} ` + who.map((w) => { const ws = ds.filter((s: any) => s.worker_id === w); return `${nameOf.get(w) ?? '?'} ${hm(ws[0].started_at)}–${hm(ws[ws.length - 1].ended_at)}`; }).join(', ');
         }).join('; ')
       : '';
-    const remarks: string[] = [];
-    if (t.status === 'failed' && t.fail_reason) remarks.push(`Nem sikerült: ${String(t.fail_reason).trim()}`);
-    for (const n of (noteBy.get(t.id) ?? []).filter((n: any) => n.visible_to_workers !== false && workerUser.has(n.created_by)).sort((a: any, b: any) => String(a.created_at).localeCompare(String(b.created_at)))) {
-      remarks.push(`${hd(budDay(n.created_at))} ${String(n.body ?? '').replace(/\s+/g, ' ').trim()}`);
-    }
     drawSheet(pdf.addPage([595.28, 841.89]), font, bold, {
       code: `${t.code || '—'}${t.priority > 0 ? '   S.O.S' : ''}`,
       date: days.length ? days.map(hd).join(', ') : hd(t.done_at ? budDay(t.done_at) : budDay(t.created_at)),
@@ -287,7 +281,6 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
         const price = resaleOf.get(m.id) ?? Number(m.amount);
         return { name: String(m.note || 'Anyag').replace(/\s+/g, ' ').trim(), qty: String(qty).replace('.', ','), unit: m.unit || 'db', price: ft(price) };
       }),
-      remarks,
     });
     codes.push(String(t.code || t.id.slice(0, 8)));
     }
@@ -297,7 +290,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[]; remarks: string[] }
+interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -340,7 +333,7 @@ export function parseSettlementWorkbook(wb: XLSX.WorkBook): ReturnType<typeof pa
 }
 
 /** Munkalapok a visszatöltött (javított) elszámolás-Excelből: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum,
- *  a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Több lapnál (hetenként) a ZIP-ben lapónként mappa. */
+ *  a munkavégző, a helyszín és a kezdés az appból (megjegyzés nem kerül a lapra). Több lapnál (hetenként) a ZIP-ben lapónként mappa. */
 export async function exportWorksheetsFromXlsx(supabase: any, base64: string, filename: string, json: (b: unknown, s?: number) => Response, planOnly = false) {
   let blocks: ReturnType<typeof parseSettlementXlsx>; let wb: XLSX.WorkBook;
   try { wb = XLSX.read(base64, { type: 'base64' }); blocks = parseSettlementWorkbook(wb); } catch (e) { console.warn('worksheet xlsx', e); return json({ error: 'Az Excel nem olvasható. Az elszámolás-exportból letöltött (és javított) fájlt töltsd fel.' }, 400); }
@@ -448,10 +441,8 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
     const m = d.mats[i];
     row([{ s: `${i + 1}.`, x: c3[0].x, w: c3[0].w, f: bold }, { s: m?.name ?? '', x: c3[1].x, w: c3[1].w }, { s: m?.qty ?? '', x: c3[2].x, w: c3[2].w }, { s: m?.unit ?? '', x: c3[3].x, w: c3[3].w }, { s: m?.price ?? '', x: c3[4].x, w: c3[4].w }]);
   }
-  // 4. megjegyzések
+  // 4. megjegyzések — mindig üres doboz: az app megjegyzései belső infók, az ügyfél lapjára nem kerülnek (Daniel, 2026-12-07)
   section('4. EGYÉB MEGJEGYZÉSEK / ÉSZREVÉTELEK / ESETLEGES HIBALISTA');
-  const lines = d.remarks.flatMap((r) => wrap(r, R - L - 12, 9.5));
-  const boxH = Math.max(70, Math.min(y - 40, 16 + 12 * lines.length));
+  const boxH = Math.max(70, Math.min(y - 40, 70));
   y -= boxH + 4; page.drawRectangle({ x: L, y, width: R - L, height: boxH, borderColor: line, borderWidth: 0.5 });
-  lines.slice(0, Math.floor((boxH - 8) / 12)).forEach((ln, k) => text(ln, L + 6, y + boxH - 14 - 12 * k, 9.5));
 }
