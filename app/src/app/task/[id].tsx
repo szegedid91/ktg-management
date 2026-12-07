@@ -593,7 +593,8 @@ Biztosan leveszed?`, 'Levétel', true);
     const names = assignees.map((x) => workerName(x.worker_id)).join(', ');
     if (!await confirmDialog('Készre jelentés visszavonása', `A feladat visszakerül a munkavállalóhoz${names ? ` (${names})` : ''}: újra futó állapotba kerül, ő értesítést kap és folytathatja. A rögzített munkaidő és anyagköltség megmarad. Rendben?`, 'Visszavonom', true)) return;
     const allAck = assignees.length > 0 && assignees.every((x) => x.acknowledged_at);
-    updateRow('worker_tasks', task.id, { status: allAck ? 'acknowledged' : 'assigned', done_at: null, closed_at: null });
+    // újranyitva megint elszámolásra vár → a „feltöltve” jelölés lekerül (a szerver is így állítja)
+    updateRow('worker_tasks', task.id, { status: allAck ? 'acknowledged' : 'assigned', done_at: null, closed_at: null, uploaded_at: null, uploaded_by: null });
     // mindenkinél újra nyitva (a szerver is így állítja)
     assignees.filter((x) => x.done_at).forEach((x) => updateRow('task_assignees', x.id, { done_at: null }));
     notify('Újranyitva ↩', 'A feladat újra a munkavállalónál van.');
@@ -1158,6 +1159,17 @@ Biztosan leveszed?`, 'Levétel', true);
           ) : null}
           {task.status === 'done' || task.status === 'cancelled' ? (
             <Btn title={task.status === 'cancelled' ? '↩ Újranyitás — vissza a munkavállalóhoz' : '↩ Készre jelentés visszavonása — vissza a munkavállalóhoz'} kind="ghost" small onPress={() => void reopenTask()} />
+          ) : null}
+          {/* feltöltöttnek jelölés: az elszámolás és a munkalap már felment az ügyfél rendszerébe → a következő exportból kimarad (Daniel, 2026-12-07) */}
+          {task.status === 'done' || (task.status === 'failed' && task.closed_at) ? (
+            task.uploaded_at ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: S.sm, flexWrap: 'wrap' }}>
+                <Text style={{ color: C.primary, fontWeight: '800' }}>📤 Feltöltve az ügyfélnek: {hd(task.uploaded_at)}</Text>
+                <Btn title="↩ Jelölés levétele" kind="ghost" small onPress={() => { updateRow('worker_tasks', task.id, { uploaded_at: null, uploaded_by: null }); notify('Jelölés levéve', 'A feladat a következő elszámolás-exportba újra bekerül.'); }} />
+              </View>
+            ) : (
+              <Btn title="📤 Feltöltöttnek jelölöm — már az ügyfél rendszerében van" kind="secondary" small onPress={() => { updateRow('worker_tasks', task.id, { uploaded_at: nowISO(), uploaded_by: getCurrentUserId() }); notify('Jelölve ✔', 'A feladat a következő elszámolás-exportból kimarad (a „Kihagyom” szűrőnél).'); }} />
+            )
           ) : null}
           <View style={{ flexDirection: 'row', gap: S.sm }}>
             <View style={{ flex: 1 }}><Btn title="⏱ Munkaidő" kind="secondary" small onPress={() => { setRetroOpen(true); setOpenSig((x) => ({ ...x, time: x.time + 1 })); }} /></View>

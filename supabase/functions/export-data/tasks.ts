@@ -28,6 +28,8 @@ export interface TaskFilter {
   /** igaz: ZIP helyett a fájlok listája (út + base64) és hetenként a feladatok azonosítói — az app ebből és a külön
    *  kérésekkel lekért munkalap-PDF-ekből maga állítja össze a ZIP-et (a szerver CPU-kerete nem bírja egyben) */
   asFiles?: boolean;
+  /** igaz: a feltöltöttnek jelölt (uploaded_at) feladatok kimaradnak — amit már elküldtünk az ügyfélnek, nem jön újra */
+  excludeUploaded?: boolean;
 }
 /** időbélyeg → magyar naptári nap (ÉÉÉÉ-HH-NN) */
 const budDay = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' });
@@ -76,10 +78,11 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
   const codes = parseCodes(f.code).map((k) => k.toLowerCase());
   const taskQuery = () => {
     let tq = supabase.from('worker_tasks')
-      .select('id, code, title, status, site_id, created_at, done_at, closed_at, quote_amount, quote_accepted_at, item_code_id, item_codes(code, name)')
+      .select('id, code, title, status, site_id, created_at, done_at, closed_at, uploaded_at, quote_amount, quote_accepted_at, item_code_id, item_codes(code, name)')
       .is('deleted_at', null);
     if (f.taskId) tq = tq.eq('id', f.taskId);
     if (f.siteId) tq = tq.eq('site_id', f.siteId);
+    if (f.excludeUploaded) tq = tq.is('uploaded_at', null);
     // egy sorszámnál az adatbázis szűr; többnél a letöltött listát szűrjük (lásd lent)
     if (codes.length === 1) tq = tq.ilike('code', `%${codes[0]}%`);
     if (f.status === 'done') tq = tq.eq('status', 'done');
@@ -235,7 +238,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
   type Row = {
     taskId: string; first: boolean; site: string; code: string; item: string; title: string; status: string; worker: string; hours: number;
     wage: number; callout: number; matCost: number; cost: number; matResale: number; invoice: number | null; profit: number | null;
-    created: string; done: string; siteId: string; doneNote: string; periodDay: string;
+    created: string; done: string; siteId: string; doneNote: string; periodDay: string; uploaded: string;
     wid: string; calloutCount: number; mats: any[];
     /** kiszállások az ügyfél felé: a munkavállaló helyszín-napjai, ahol ez a feladat az aznap ott elsőként kezdett (+ a kézzel erre a feladatra könyvelt napok) */
     startedCallouts: number;
@@ -265,6 +268,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
       // az időszak-szűrés napja (kész / nem sikerült: lezárás, egyébként kiadás) — ez dönti el, melyik hét lapjára kerül
       periodDay: budDay((byDone && (t.closed_at ?? t.done_at)) || t.created_at),
       status: t.status === 'failed' ? (t.closed_at ? 'nem sikerült (lezárva)' : 'nem sikerült (nyitva)') : (STATUS[t.status] ?? t.status), created: hd(t.created_at), done: hd(t.done_at), siteId: t.site_id ?? '',
+      uploaded: hd(t.uploaded_at ?? null),
     };
     let taskCost = 0;
     const out: Row[] = wids.map((wid, i) => {
@@ -333,7 +337,7 @@ export async function exportTasks(supabase: any, f: TaskFilter, json: (b: unknow
     'Feladat kód': r.code, 'Helyszín': r.site, 'Cikktörzs': r.item, 'Feladat': r.title, 'Állapot': r.status, 'Munkavállaló': r.worker,
     'Munkaóra': r.hours, 'Munkabér (Ft)': r.wage, 'Kiszállás (Ft)': r.callout, 'Anyagköltség (Ft)': r.matCost, 'Összes költség (Ft)': r.cost,
     'Anyag továbbszámlázva (Ft)': r.first ? r.matResale : '', 'Kiszámlázott (Ft)': r.invoice ?? '', 'Haszon (Ft)': r.profit ?? '',
-    'Kiadva': r.created, 'Elkészült': r.done, 'Miért tartott ennyi ideig': r.doneNote,
+    'Kiadva': r.created, 'Elkészült': r.done, 'Feltöltve az ügyfélnek': r.uploaded, 'Miért tartott ennyi ideig': r.doneNote,
     'Ügyfélnek: munkaóra': upH(r.billHours ?? r.startedHours), 'Ügyfélnek: kiszállás (alkalom)': r.billCallouts ?? r.startedCallouts,
     'Munkavállaló megadta': r.billHours != null ? 'igen' : 'nem',
     'Tételes bontás': r.billItems.map((x) => `${x.label}: ${String(x.hours).replace('.', ',')} óra`).join('; '),
@@ -547,4 +551,51 @@ async function settlementWorkbook(supabase: any, rowsAll: any[], f: TaskFilter, 
   for (const w of files) zip.folder(w.folder)!.file(w.filename, w.base64, { base64: true });
   if (summary) zip.file('osszesito.xlsx', summary, { base64: true });
   return json({ missing, weeks: files.length, filename: zipName, mime: 'application/zip', base64: await zip.generateAsync({ type: 'base64', compression: 'STORE' }) });
+}
+
+/** Feltöltöttnek jelölés (Daniel kérése, 2026-12-07): az elszámolás-szűrésnek megfelelő feladatokra (ugyanaz a
+ *  válogatás, mint az exportnál: állapot, időszak a készre jelentés napja szerint, terület, ember, sorszámok) a vezető
+ *  ráírja, hogy az ügyfél rendszerébe már felment — ezek az exportból kihagyhatók. `unmark`: a jelölés levétele.
+ *  `planOnly`: csak a darabszám és a sorszámok (a megerősítő kérdéshez), írás nélkül. Csak vezető hívhatja (index.ts). */
+export async function markUploaded(supabase: any, f: TaskFilter, userId: string, unmark: boolean, planOnly: boolean, json: (b: unknown, s?: number) => Response) {
+  const codes = parseCodes(f.code).map((k) => k.toLowerCase());
+  const q = () => {
+    let tq = supabase.from('worker_tasks').select('id, code, status, site_id, created_at, done_at, closed_at, uploaded_at').is('deleted_at', null);
+    if (f.taskId) tq = tq.eq('id', f.taskId);
+    if (f.siteId) tq = tq.eq('site_id', f.siteId);
+    // jelölésnél csak a még jelöletleneket, levételnél csak a jelölteket érintjük
+    tq = unmark ? tq.not('uploaded_at', 'is', null) : tq.is('uploaded_at', null);
+    if (codes.length === 1) tq = tq.ilike('code', `%${codes[0]}%`);
+    if (f.status === 'done') tq = tq.eq('status', 'done');
+    else if (f.status === 'failed') tq = tq.eq('status', 'failed');
+    else if (f.status === 'open') tq = tq.or('status.in.(assigned,acknowledged),and(status.eq.failed,closed_at.is.null)');
+    return tq;
+  };
+  const byDone = f.status === 'done' || f.status === 'failed';
+  let list = (await fetchAll(q)).filter((t: any) => {
+    if (f.taskId) return true;
+    if (codes.length) { const c = String(t.code ?? '').toLowerCase(); return codes.some((k) => c.includes(k)); }
+    const d = budDay((byDone && (t.closed_at ?? t.done_at)) || t.created_at);
+    return d >= f.from && d <= f.to;
+  });
+  // ember-szűrő: csak az a feladat, ahol ő ki van osztva vagy munkaidőt rögzített (mint a munkalapoknál)
+  if (f.workerId && list.length) {
+    const ids = list.map((t: any) => t.id); const mine = new Set<string>();
+    for (let i = 0; i < ids.length; i += 200) {
+      const c = ids.slice(i, i + 200);
+      for (const a of await fetchAll(() => supabase.from('task_assignees').select('task_id').is('deleted_at', null).eq('worker_id', f.workerId).in('task_id', c))) mine.add(a.task_id);
+      for (const s of await fetchAll(() => supabase.from('work_sessions').select('task_id').is('deleted_at', null).eq('worker_id', f.workerId).in('task_id', c))) mine.add(s.task_id);
+    }
+    list = list.filter((t: any) => mine.has(t.id));
+  }
+  list.sort((a: any, b: any) => String(a.code ?? '').localeCompare(String(b.code ?? ''), 'hu'));
+  const codeList = list.map((t: any) => String(t.code ?? '').trim() || t.id.slice(0, 8));
+  const missing = parseCodes(f.code).filter((k) => !list.some((t: any) => String(t.code ?? '').toLowerCase().includes(k.toLowerCase())));
+  if (planOnly || list.length === 0) return json({ count: list.length, codes: codeList, missing, done: false });
+  const patch = unmark ? { uploaded_at: null, uploaded_by: null } : { uploaded_at: new Date().toISOString(), uploaded_by: userId };
+  for (let i = 0; i < list.length; i += 200) {
+    const { error } = await supabase.from('worker_tasks').update(patch).in('id', list.slice(i, i + 200).map((t: any) => t.id));
+    if (error) return json({ error: `A jelölés mentése nem sikerült: ${error.message}` }, 500);
+  }
+  return json({ count: list.length, codes: codeList, missing, done: true });
 }

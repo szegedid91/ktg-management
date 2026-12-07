@@ -65,6 +65,7 @@ export function TaskRow({ task, assignees, materials, pricing = [], workers, sit
           </View>
         ) : null}
         {running ? <Text style={{ fontSize: 11, color: C.success, fontWeight: '800' }}>● fut</Text> : null}
+        {!myWorkerId && task.uploaded_at ? <Text style={{ fontSize: 11, color: C.primary, fontWeight: '800' }}>📤 feltöltve</Text> : null}
         {task.due_date && task.status !== 'done' && task.status !== 'cancelled' ? (
           <Text style={{ fontSize: 11, color: overdue ? C.danger : C.sub, fontWeight: overdue ? '800' : '600' }}>
             {overdue ? '⏰ késik' : `📅 ${task.due_date.slice(5).replace('-', '.')}`}

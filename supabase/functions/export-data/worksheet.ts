@@ -41,6 +41,8 @@ export interface WorksheetFilter {
   items?: { task_id: string; hours?: number | null; callouts?: number | null; mats?: SheetOverride['mats'] }[] | null;
   /** igaz: csak a terv (hetenként a feladatok azonosítói), PDF nélkül */
   planOnly?: boolean;
+  /** igaz: a feltöltöttnek jelölt (uploaded_at) feladatok kimaradnak */
+  excludeUploaded?: boolean;
 }
 
 /** Munkalapok a megadott feladatokhoz: feladatonként külön PDF (Daniel kérése), legfeljebb 20 egy kérésben —
@@ -62,6 +64,7 @@ export async function exportWorksheets(supabase: any, f: WorksheetFilter, json: 
     let tq = supabase.from('worker_tasks').select('id, code, title, details, status, priority, site_id, created_at, done_at, closed_at, fail_reason').is('deleted_at', null);
     if (f.taskId) tq = tq.eq('id', f.taskId);
     if (f.siteId) tq = tq.eq('site_id', f.siteId);
+    if (f.excludeUploaded) tq = tq.is('uploaded_at', null);
     if (codes.length === 1) tq = tq.ilike('code', `%${codes[0]}%`);
     if (f.status === 'done') tq = tq.eq('status', 'done');
     else if (f.status === 'failed') tq = tq.eq('status', 'failed');

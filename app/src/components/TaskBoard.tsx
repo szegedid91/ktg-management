@@ -15,7 +15,7 @@ import {
   WorkerTask, TaskAssignee, TaskMaterial, TaskPhoto, TaskMaterialPricing, TaskQuote, WorkSession, Worker, Site,
 } from '../lib/types';
 
-export type BoardFilter = 'active' | 'unassigned' | 'assigned' | 'acknowledged' | 'running' | 'unpriced' | 'priority' | 'quote' | 'overdue' | 'done' | 'failed' | 'failed_closed' | 'all';
+export type BoardFilter = 'active' | 'unassigned' | 'assigned' | 'acknowledged' | 'running' | 'unpriced' | 'priority' | 'quote' | 'overdue' | 'done' | 'done_uploaded' | 'done_pending' | 'failed' | 'failed_closed' | 'all';
 type Filter = BoardFilter;
 const PAGE = 25;
 
@@ -98,12 +98,15 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
       case 'quote': return isActiveTask(t) && hasOpenQuote(t);
       case 'overdue': return isOverdue(t, todayISO());
       case 'done': return t.status === 'done';
+      // feltöltve: a vezető jelölte, hogy az elszámolás már az ügyfél rendszerében van; feltöltetlen: kész, de még nem ment fel
+      case 'done_uploaded': return t.status === 'done' && !!t.uploaded_at;
+      case 'done_pending': return t.status === 'done' && !t.uploaded_at;
       case 'failed': return isFailedOpen(t);
       case 'failed_closed': return t.status === 'failed' && !!t.closed_at;
       default: return true;
     }
   };
-  const FILTER_LABEL: Record<Filter, string> = { active: 'aktív', unassigned: 'kiosztatlan', assigned: 'elfogadásra váró', acknowledged: 'folyamatban lévő', running: 'futó', unpriced: 'beárazandó', priority: 'SOS', quote: 'ajánlatos', overdue: 'késő', done: 'kész', failed: 'nem sikerült (nyitva)', failed_closed: 'nem sikerült (lezárva)', all: '' };
+  const FILTER_LABEL: Record<Filter, string> = { active: 'aktív', unassigned: 'kiosztatlan', assigned: 'elfogadásra váró', acknowledged: 'folyamatban lévő', running: 'futó', unpriced: 'beárazandó', priority: 'SOS', quote: 'ajánlatos', overdue: 'késő', done: 'kész', done_uploaded: 'kész · feltöltve', done_pending: 'kész · feltöltetlen', failed: 'nem sikerült (nyitva)', failed_closed: 'nem sikerült (lezárva)', all: '' };
   // kinek mennyi van kiosztva: az illetőre kiosztott feladatok a KIVÁLASZTOTT állapot-chip szerint (helyszín / időszak
   // szűrővel, az ember-szűrő nélkül) — így a szám ugyanazt mutatja, amit a lista ad, ha rákoppintasz (Daniel: 46 vs 50 zavaró volt)
   const countOf = (wid: string) => tasks.filter((t) => inBase(t) && statusOk(t) && assigneesOf(t).some((a) => a.worker_id === wid)).length;
@@ -120,6 +123,8 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
     quote: active.filter(hasOpenQuote).length,
     overdue: active.filter((t) => isOverdue(t, todayISO())).length,
     done: scoped.filter((t) => t.status === 'done').length,
+    done_uploaded: scoped.filter((t) => t.status === 'done' && !!t.uploaded_at).length,
+    done_pending: scoped.filter((t) => t.status === 'done' && !t.uploaded_at).length,
     failed: scoped.filter(isFailedOpen).length,
     failed_closed: scoped.filter((t) => t.status === 'failed' && !!t.closed_at).length,
     all: scoped.length,
@@ -171,6 +176,8 @@ export function TaskBoard({ tasks, includeClosed = false, initialFilter = 'activ
         {includeClosed ? (
           <>
             <Chip label="Kész" count={counts.done} color={STATUS_COLOR.done} on={filter === 'done'} onPress={() => { setFilter('done'); setLimit(PAGE); }} />
+            {counts.done_uploaded > 0 ? <Chip label="📤 Feltöltve" count={counts.done_uploaded} color={C.primary} on={filter === 'done_uploaded'} onPress={() => { setFilter('done_uploaded'); setLimit(PAGE); }} /> : null}
+            {counts.done_uploaded > 0 ? <Chip label="Kész · feltöltetlen" count={counts.done_pending} color={STATUS_COLOR.done} on={filter === 'done_pending'} onPress={() => { setFilter('done_pending'); setLimit(PAGE); }} /> : null}
             <Chip label="Nem sikerült · nyitva" count={counts.failed} color={STATUS_COLOR.failed} on={filter === 'failed'} onPress={() => { setFilter('failed'); setLimit(PAGE); }} />
             {counts.failed_closed > 0 ? <Chip label="Nem sikerült · lezárva" count={counts.failed_closed} color={STATUS_COLOR.failed} on={filter === 'failed_closed'} onPress={() => { setFilter('failed_closed'); setLimit(PAGE); }} /> : null}
             <Chip label="Mind" count={counts.all} on={filter === 'all'} onPress={() => { setFilter('all'); setLimit(PAGE); }} />

@@ -47,6 +47,33 @@ function ExportScreenInner() {
   const [sSite, setSSite] = useState<string | null>(null);
   const [sWorker, setSWorker] = useState<string | null>(null);
   const [sCode, setSCode] = useState('');
+  // feltöltöttnek jelölt feladatok: alapból kimaradnak (amit már elküldtünk az ügyfélnek, ne töltsük le újra — Daniel, 2026-12-07)
+  const [sUploaded, setSUploaded] = useState<'skip' | 'include'>('skip');
+  const sFilterBody = () => ({ status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
+    site_id: sSite, worker_id: sWorker, code: sCodes.join(',') || undefined, exclude_uploaded: sUploaded === 'skip' });
+
+  // feltöltöttnek jelölés / jelölés levétele a fenti szűrés feladataira: előbb a darabszám és a sorszámok, megerősítés után írás
+  const markUploaded = async (unmark: boolean) => {
+    setBusy(unmark ? 'unmark' : 'mark'); setProgress('');
+    try {
+      const plan = await callExport({ mode: 'mark_uploaded', ...sFilterBody(), unmark, plan_only: true });
+      const count = Number(plan.count ?? 0);
+      if (count === 0) { notify(unmark ? 'Nincs mit levenni' : 'Nincs mit jelölni', unmark ? 'A szűrésnek megfelelő feladatok között nincs feltöltöttnek jelölt.' : 'A szűrésnek megfelelő feladatok mind jelölve vannak már, vagy nincs ilyen feladat.'); return; }
+      const codes: string[] = Array.isArray(plan.codes) ? plan.codes.map(String) : [];
+      const preview = codes.slice(0, 30).join(', ') + (codes.length > 30 ? ` … (+${codes.length - 30})` : '');
+      const ok = await confirmDialog(unmark ? 'Feltöltött jelölés levétele' : 'Feltöltöttnek jelölés',
+        unmark ? `${count} feladatról lekerül a „feltöltve” jelölés — ezek a következő exportba újra bekerülnek:\n${preview}`
+          : `${count} feladat kap „feltöltve” jelölést — ezek a következő elszámolás-exportból kimaradnak (a szűrő „Kihagyom” állásánál):\n${preview}\n\nCsak akkor jelöld, ha az elszámolásuk és a munkalapjuk már felment az ügyfél rendszerébe.`,
+        unmark ? 'Leveszem' : 'Jelölöm', false);
+      if (!ok) return;
+      const res = await callExport({ mode: 'mark_uploaded', ...sFilterBody(), unmark });
+      notify(unmark ? 'Jelölés levéve' : 'Jelölve ✔', `${Number(res.count ?? 0)} feladat${unmark ? 'ról lekerült' : ' megkapta'} a „feltöltve” jelölés${unmark ? '' : 't'}.`);
+    } catch (e: any) {
+      notify('Nem sikerült', 'A jelöléshez internetkapcsolat kell.\n' + String(e?.message ?? e));
+    } finally {
+      setBusy(null); setProgress('');
+    }
+  };
   // a beírt / bemásolt sorszámok (új sor, vessző, pontosvessző vagy szóköz választja el)
   const sCodes = [...new Set(sCode.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
   // az ügyfél felé számlázott órabér és kiszállási díj egy helyen van megadva: Beállítások › Díjak (a szerver is onnan veszi)
@@ -115,8 +142,7 @@ function ExportScreenInner() {
     const withSheets = await confirmDialog('Munkalapokat is?', 'Az Excel mellé a feladatok karbantartási munkalapjait (PDF) is letöltsem az app adatai alapján?\n\nHa az Excelt előbb javítod és visszatöltöd, válaszd a „Csak Excel”-t — a munkalapokat utána a „Munkalapok a javított Excelből” gombbal kéred.', 'Munkalapokkal', false, 'Csak Excel');
     setBusy('settlement-xlsx'); setProgress('');
     try {
-      const body = { mode: 'tasks', layout: 'settlement', status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
-        site_id: sSite, worker_id: sWorker, code: sCodes.join(',') || undefined, as_files: true };
+      const body = { mode: 'tasks', layout: 'settlement', ...sFilterBody(), as_files: true };
       const data = await callExport(body);
       const missing: string[] = Array.isArray(data.missing) ? data.missing.map(String) : [];
       if (!Array.isArray(data.files)) {
@@ -149,8 +175,7 @@ function ExportScreenInner() {
   const worksheetsDownload = async () => {
     setBusy('worksheet-pdf'); setProgress('');
     try {
-      const plan = await callExport({ mode: 'worksheet', status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
-        site_id: sSite, worker_id: sWorker, code: sCodes.join(',') || undefined, plan_only: true });
+      const plan = await callExport({ mode: 'worksheet', ...sFilterBody(), plan_only: true });
       const groups: { key: string; taskIds: string[] }[] = plan.groups ?? [];
       const total = groups.reduce((a, g) => a + g.taskIds.length, 0); let done = 0;
       if (total === 0) { notify('Nincs feladat', 'A szűrésnek megfelelő feladat nincs.'); return; }
@@ -179,10 +204,8 @@ function ExportScreenInner() {
       const res = await downloadExport(
         mode === 'wages' ? { mode, month, worker_id: workerId, format }
           : mode === 'tasks' ? { mode, status: tStatus, from: wFrom.trim() || undefined, to: wTo.trim() || undefined, site_id: wSite }
-          : mode === 'settlement' ? { mode: 'tasks', layout: 'settlement', status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
-              site_id: sSite, worker_id: sWorker, code: sCodes.join(',') || undefined }
-          : mode === 'worksheet' ? { mode: 'worksheet', status: sStatus, from: sFrom.trim() || undefined, to: sTo.trim() || undefined,
-              site_id: sSite, worker_id: sWorker, code: sCodes.join(',') || undefined }
+          : mode === 'settlement' ? { mode: 'tasks', layout: 'settlement', ...sFilterBody() }
+          : mode === 'worksheet' ? { mode: 'worksheet', ...sFilterBody() }
           : { from, to, site_id: site, format },
       );
       if (mode === 'settlement' && res.missing.length > 0) {
@@ -311,6 +334,9 @@ function ExportScreenInner() {
         {sCodes.length > 0 ? (
           <Sub>{sCodes.length} sorszám megadva — ilyenkor az időszak nem számít: a megadott sorszámok kerülnek az elszámolásba (az állapot, a terület és az ember szűrése érvényes marad), a lista sorrendjében.</Sub>
         ) : null}
+        <Segmented label="Feltöltöttnek jelölt feladatok (már az ügyfél rendszerében)" value={sUploaded} onChange={setSUploaded}
+          options={[{ value: 'skip', label: 'Kihagyom' }, { value: 'include', label: 'Benne legyenek' }]} />
+        <Sub>Ami egyszer felment az ügyfélhez, azt jelöld feltöltöttnek — itt vagy a feladat oldalán —, így a következő elszámolásból kimarad, nem küldjük el kétszer.</Sub>
         <View style={{ borderWidth: 1, borderColor: outHourly > 0 ? C.border : C.warning, borderRadius: S.radiusSm, padding: S.sm, gap: 4 }}>
           {outHourly > 0 ? (
             <>
@@ -323,6 +349,10 @@ function ExportScreenInner() {
           )}
         </View>
         <Btn title={busy === 'settlement-xlsx' ? `Készül… ${progress}` : '🧾 Elszámolás Excelbe'} onPress={() => void settlementDownload()} disabled={!!busy} />
+        <View style={{ flexDirection: 'row', gap: S.sm }}>
+          <View style={{ flex: 2 }}><Btn title={busy === 'mark' ? '…' : '✅ Feltöltöttnek jelölöm a szűrés feladatait'} kind="secondary" small onPress={() => void markUploaded(false)} disabled={!!busy} /></View>
+          <View style={{ flex: 1 }}><Btn title={busy === 'unmark' ? '…' : '↩ Jelölés levétele'} kind="ghost" small onPress={() => void markUploaded(true)} disabled={!!busy} /></View>
+        </View>
         <Sub>Karbantartási munkalap: feladatonként egy A4-es PDF a munkavállalók által rögzített adatokból (kód, dátum, munkavégző, munkaidő, elvégzett munkálatok, felhasznált anyagok, megjegyzések) — ugyanezekkel a szűrőkkel; több feladatnál ZIP-ben.</Sub>
         <Btn title={busy === 'worksheet-pdf' ? `Készül… ${progress}` : '📋 Munkalapok PDF-ben (az app adataiból)'} kind="secondary" onPress={() => void worksheetsDownload()} disabled={!!busy} />
         <Sub>Ha a letöltött elszámolás-Excelt javítottad (óra, anyag), töltsd vissza, és a munkalapok abból készülnek: a munkaóra, a kiszállás és az anyagok az Excelből, a dátum, a munkavégző, a helyszín, a kezdés és a megjegyzések az appból. Egy heti fájl vagy az egész elszámolás Excelje is feltölthető, és egyszerre több fájl is kijelölhető. A letöltés ZIP, ugyanúgy, mint az elszámolásnál: hetenként mappa, benne a hét Excelje és a munkalap-PDF-ek.</Sub>

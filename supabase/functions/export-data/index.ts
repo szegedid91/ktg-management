@@ -9,7 +9,7 @@ import { PDFDocument, rgb, StandardFonts } from 'npm:pdf-lib@1.17.1';
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
 import { identifyCaller } from './caller.ts';
 import { exportWages } from './wages.ts';
-import { exportTasks, fetchAll } from './tasks.ts';
+import { exportTasks, fetchAll, markUploaded } from './tasks.ts';
 import { exportWorksheets, exportWorksheetsFromXlsx } from './worksheet.ts';
 
 const corsHeaders = {
@@ -57,6 +57,16 @@ Deno.serve(async (req) => {
       if (!b64 || b64.length > 12_000_000) return json({ error: 'Hiányzó vagy túl nagy Excel-fájl (max. kb. 8 MB).' }, 400);
       return await exportWorksheetsFromXlsx(supabase, b64, String(body.filename ?? '').slice(0, 120), json, body.plan_only === true);
     }
+    // feltöltöttnek jelölt feladatok kihagyása az elszámolásból / munkalapokból (Daniel kérése, 2026-12-07)
+    const excludeUploaded = body.exclude_uploaded === true;
+    // feltöltöttnek jelölés / jelölés levétele az elszámolás-szűrés feladataira (csak vezető — fent ellenőrizve)
+    if (body.mode === 'mark_uploaded') {
+      const status = (['all', 'open', 'done', 'failed'] as const).find((x) => x === body.status) ?? 'done';
+      const workerId = UUID.test(body.worker_id ?? '') ? body.worker_id : null;
+      const code = typeof body.code === 'string' && body.code.trim() ? body.code.trim().slice(0, 8000) : null;
+      const taskId = UUID.test(body.task_id ?? '') ? body.task_id : null;
+      return await markUploaded(supabase, { taskId, siteId: site_id, from, to, status, workerId, code }, caller.id, body.unmark === true, body.plan_only === true, json);
+    }
     // karbantartási munkalap (PDF) feladatonként — egy feladatra PDF, többre ZIP
     if (body.mode === 'worksheet') {
       const taskId = UUID.test(body.task_id ?? '') ? body.task_id : null;
@@ -70,7 +80,7 @@ Deno.serve(async (req) => {
         callouts: typeof it.callouts === 'number' && isFinite(it.callouts) ? it.callouts : null,
         mats: Array.isArray(it.mats) ? it.mats.slice(0, 50).map((m: any) => ({ name: String(m?.name ?? '').slice(0, 200), qty: String(m?.qty ?? '').slice(0, 20), unit: String(m?.unit ?? '').slice(0, 20), price: String(m?.price ?? '').slice(0, 30) })) : null,
       })) : null;
-      return await exportWorksheets(supabase, { taskId, siteId: site_id, from, to, status, workerId, code, items, planOnly: body.plan_only === true }, json);
+      return await exportWorksheets(supabase, { taskId, siteId: site_id, from, to, status, workerId, code, items, planOnly: body.plan_only === true, excludeUploaded }, json);
     }
     // feladat-összesítő (helyszín, kódok, munkaóra, kiszállás, anyagköltség) — csak Excel
     if (body.mode === 'tasks') {
@@ -88,9 +98,9 @@ Deno.serve(async (req) => {
           billHourly ??= Number(st?.out_hourly_rate ?? 0);
           billCallout ??= Number(st?.out_callout_fee ?? 0);
         }
-        return await exportTasks(supabase, { taskId, siteId: site_id, from, to, status, layout: 'settlement', workerId, code, billHourly, billCallout, asFiles: body.as_files === true }, json);
+        return await exportTasks(supabase, { taskId, siteId: site_id, from, to, status, layout: 'settlement', workerId, code, billHourly, billCallout, asFiles: body.as_files === true, excludeUploaded }, json);
       }
-      return await exportTasks(supabase, { taskId, siteId: site_id, from, to, status }, json);
+      return await exportTasks(supabase, { taskId, siteId: site_id, from, to, status, excludeUploaded }, json);
     }
 
     let expQ = supabase.from('expenses').select('*, expense_categories(name), sites(name), profiles:created_by(display_name)')

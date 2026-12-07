@@ -421,6 +421,9 @@ export interface WorkerTask extends BaseRow {
   item_code_id?: string | null;
   /** nem sikerült feladat vezetői lezárása („nem tudták megoldani”) — utána a munkavállaló már nem látja */
   closed_at?: string | null;
+  /** a vezető jelölte: az elszámolás és a munkalap már felment az ügyfél rendszerébe (exportnál kihagyható) */
+  uploaded_at?: string | null;
+  uploaded_by?: string | null;
 }
 
 /** Feladat-folyamat eseménye (szerveroldali trigger írja; csak vezető olvassa) */
