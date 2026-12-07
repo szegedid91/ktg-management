@@ -14,7 +14,8 @@ export type DialogRequest = {
   /** a „Mégse” gomb felirata (pl. kétirányú választásnál: „Galéria”) */
   cancelLabel?: string;
   alertOnly: boolean;
-  resolve: (ok: boolean) => void;
+  /** true = fő gomb, false = „Mégse” gomb, null = az ablak mellé koppintott / Escape (elvetés) */
+  resolve: (ok: boolean | null) => void;
 };
 
 let host: ((r: DialogRequest) => void) | null = null;
@@ -38,6 +39,11 @@ export function notify(title: string, message?: string): void {
   }
 }
 
+/**
+ * Igen/nem kérdés. Az ablak mellé koppintás (vagy Escape) ugyanaz, mint a „Mégse” → false.
+ * Ha a „Mégse” gomb is tényleges választás (pl. „Csak Excel” / „Munkalapokkal”), a chooseDialog kell,
+ * ami az elvetést külön (null) adja vissza.
+ */
 export function confirmDialog(
   title: string,
   message: string,
@@ -45,6 +51,17 @@ export function confirmDialog(
   destructive = false,
   cancelLabel = 'Mégse',
 ): Promise<boolean> {
+  return chooseDialog(title, message, okLabel, destructive, cancelLabel).then((r) => r === true);
+}
+
+/** Kétirányú választás: true = okLabel, false = cancelLabel, null = elvetve (mellé koppintott / Escape / vissza gomb). */
+export function chooseDialog(
+  title: string,
+  message: string,
+  okLabel = 'OK',
+  destructive = false,
+  cancelLabel = 'Mégse',
+): Promise<boolean | null> {
   if (host) {
     return new Promise((resolve) => {
       host!({ title, message, okLabel, destructive, cancelLabel, alertOnly: false, resolve });
@@ -58,6 +75,6 @@ export function confirmDialog(
     Alert.alert(title, message, [
       { text: cancelLabel, style: 'cancel', onPress: () => resolve(false) },
       { text: okLabel, style: destructive ? 'destructive' : 'default', onPress: () => resolve(true) },
-    ]);
+    ], { cancelable: true, onDismiss: () => resolve(null) });
   });
 }

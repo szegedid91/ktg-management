@@ -1,6 +1,8 @@
 // Appon belüli megerősítő/értesítő ablak — a lib/dialogs.ts ide
-// irányítja a notify/confirmDialog hívásokat. Egyszerre egy ablak
-// látszik, a többi sorban áll.
+// irányítja a notify/confirmDialog/chooseDialog hívásokat. Egyszerre egy ablak
+// látszik, a többi sorban áll. Az ablak mellé koppintás, az Escape és az
+// Android vissza gomb elveti az ablakot (null) — így mindig be lehet zárni
+// akkor is, ha egyik gombot sem akarja megnyomni (Daniel kérése, 2026-12-07).
 
 import React, { useEffect, useState } from 'react';
 import { Modal, View, Text, Pressable } from 'react-native';
@@ -12,16 +14,25 @@ export function DialogHost() {
   useEffect(() => registerDialogHost((r) => setQueue((q) => [...q, r])), []);
 
   const current = queue[0];
-  const close = (ok: boolean) => {
+  const close = (ok: boolean | null) => {
     current?.resolve(ok);
     setQueue((q) => q.slice(1));
   };
 
   if (!current) return null;
   return (
-    <Modal transparent animationType="fade" visible onRequestClose={() => close(false)}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <View style={{ backgroundColor: C.card, borderRadius: 14, padding: 20, width: '100%', maxWidth: 420, gap: 10, borderWidth: 1, borderColor: C.border }}>
+    <Modal transparent animationType="fade" visible onRequestClose={() => close(null)}>
+      {/* a sötét háttér megnyomása = elvetés; a kártya maga Pressable (üres onPress), hogy a rajta belüli koppintás ne jusson
+          el a háttérig — weben a Pressable a kattintást a DOM-ban állítja meg, a responder-rendszer ott nem elég */}
+      <Pressable
+        accessibilityLabel="Ablak bezárása"
+        onPress={() => close(null)}
+        style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center', padding: 24, cursor: 'auto' }}
+      >
+        <Pressable
+          onPress={() => {}}
+          style={{ backgroundColor: C.card, borderRadius: 14, padding: 20, width: '100%', maxWidth: 420, gap: 10, borderWidth: 1, borderColor: C.border, cursor: 'auto' }}
+        >
           <Text style={{ fontSize: 17, fontWeight: '800', color: C.text }}>{current.title}</Text>
           {current.message ? (
             <Text style={{ fontSize: 15, color: C.text, lineHeight: 21 }}>{current.message}</Text>
@@ -50,8 +61,8 @@ export function DialogHost() {
               </Pressable>
             ) : null}
           </View>
-        </View>
-      </View>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }

@@ -15,7 +15,7 @@ import { SessionEditor } from '../../components/SessionEditor';
 import { TaskNotes } from '../../components/TaskNotes';
 import { openDirections } from '../../lib/maps';
 import { ft, hd, hdt, parseAmount } from '../../lib/format';
-import { notify, confirmDialog } from '../../lib/dialogs';
+import { notify, confirmDialog, chooseDialog } from '../../lib/dialogs';
 import { pickPhoto, pickPhotos, uploadTaskPhoto, taskPhotoUrl, removeStoragePaths, rotateTaskPhoto, PickedPhoto } from '../../lib/photo';
 import { PhotoThumbs } from '../../components/PhotoThumbs';
 import { supabase } from '../../lib/supabase';
@@ -708,7 +708,8 @@ Biztosan leveszed?`, 'Levétel', true);
 
   // ---------- munkafotók (előtte / utána) ----------
   const addWorkPhotos = async (kind: 'before' | 'after') => {
-    const fromCamera = await confirmDialog(kind === 'before' ? 'Előtte fotó' : 'Utána fotó', 'Honnan töltöd fel?', '📷 Kamera', false, '🖼 Galéria');
+    const fromCamera = await chooseDialog(kind === 'before' ? 'Előtte fotó' : 'Utána fotó', 'Honnan töltöd fel?', '📷 Kamera', false, '🖼 Galéria');
+    if (fromCamera === null) return; // az ablak mellé koppintott: se kamera, se galéria
     const list = await pickPhotos(fromCamera);
     if (list.length === 0) return;
     setPhotoBusy(kind);

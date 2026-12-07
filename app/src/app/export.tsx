@@ -7,7 +7,7 @@ import { downloadExport, callExport, saveDownload, fetchWorksheetPdfs } from '..
 import { makeZip, base64ToBytes, ZipEntry } from '../lib/zip';
 import { todayISO, ft, weekRangeLabel } from '../lib/format';
 import { Site, Worker, AppSettings } from '../lib/types';
-import { notify, confirmDialog } from '../lib/dialogs';
+import { notify, confirmDialog, chooseDialog } from '../lib/dialogs';
 import { pickFiles } from '../lib/pickfile';
 
 function ExportScreenInner() {
@@ -139,7 +139,8 @@ function ExportScreenInner() {
       return;
     }
     // sokszor előbb javítják a letöltött Excelt és visszatöltik — a munkalapok csak utána kellenek (Daniel kérése)
-    const withSheets = await confirmDialog('Munkalapokat is?', 'Az Excel mellé a feladatok karbantartási munkalapjait (PDF) is letöltsem az app adatai alapján?\n\nHa az Excelt előbb javítod és visszatöltöd, válaszd a „Csak Excel”-t — a munkalapokat utána a „Munkalapok a javított Excelből” gombbal kéred.', 'Munkalapokkal', false, 'Csak Excel');
+    const withSheets = await chooseDialog('Munkalapokat is?', 'Az Excel mellé a feladatok karbantartási munkalapjait (PDF) is letöltsem az app adatai alapján?\n\nHa az Excelt előbb javítod és visszatöltöd, válaszd a „Csak Excel”-t — a munkalapokat utána a „Munkalapok a javított Excelből” gombbal kéred.', 'Munkalapokkal', false, 'Csak Excel');
+    if (withSheets === null) return; // az ablak mellé koppintott: nem tölt le semmit
     setBusy('settlement-xlsx'); setProgress('');
     try {
       const body = { mode: 'tasks', layout: 'settlement', ...sFilterBody(), as_files: true };
