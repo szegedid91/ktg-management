@@ -256,17 +256,11 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
     // azaz a rendes név (a becenév sosem kerül a lapra); az ügyfél így látja, hány ember dolgozott párhuzamosan
     const sesWho = [...new Set<string>(ses.map((s: any) => s.worker_id))];
     // a vállalkozó embere mellett a vállalkozó neve is (Daniel szabálya, 2026-12-06: Kerti Viktor sosem egyedül van, ilyenkor
-    // Leopold László is a lapra kerül) — a munkaidő-sávok (Naponként) maradnak a mért idők, csak a névsor bővül
+    // Leopold László is a lapra kerül)
     const withBoss = (ids: string[]) => ids.flatMap((id) => { const b = bossOf.get(id); return b && !ids.includes(b) ? [id, b] : [id]; }).filter((x, i, a) => a.indexOf(x) === i);
     const mechanics = withBoss(sesWho.length ? sesWho : whoIds).map((id) => nameOf.get(id) ?? '?').join(', ');
-    // naponként és szerelőnként az idősáv — több napos vagy több emberes munkánál (így az átfedő idősávok érthetők)
-    const perDay = days.length > 1 || sesWho.length > 1
-      ? days.map((d) => {
-          const ds = ses.filter((s: any) => budDay(s.started_at) === d);
-          const who = [...new Set<string>(ds.map((s: any) => s.worker_id))];
-          return `${hd(d)} ` + who.map((w) => { const ws = ds.filter((s: any) => s.worker_id === w); return `${nameOf.get(w) ?? '?'} ${hm(ws[0].started_at)}–${hm(ws[ws.length - 1].ended_at)}`; }).join(', ');
-        }).join('; ')
-      : '';
+    // szerelőnkénti / naponkénti idősáv („Naponként: …”) NEM kerül a lapra (Daniel szabálya, 2026-12-16): a lapon csak a
+    // munka kezdése és befejezése szerepel, az, hogy ki mikortól meddig dolgozott, belső adat
     drawSheet(pdf.addPage([595.28, 841.89]), font, bold, {
       code: `${t.code || '—'}${t.priority > 0 ? '   S.O.S' : ''}`,
       date: days.length ? days.map(hd).join(', ') : hd(t.done_at ? budDay(t.done_at) : budDay(t.created_at)),
@@ -274,7 +268,6 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
       hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov ? '0 alkalom' : ''), calloutNote,
-      perDay,
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {
         const qty = m.quantity != null && Number(m.quantity) > 0 ? Number(m.quantity) : 1;
@@ -290,7 +283,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; perDay: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
+interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -416,7 +409,6 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
   y -= 22; field('Munka kezdése:', d.start, L, 255, y); field('Munka befejezése:', d.end, L + 275, R - L - 275, y);
   y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y); field('Kiszállás:', d.callouts, L + 275, R - L - 275, y);
   if (d.calloutNote) { y -= 14; text(fit(d.calloutNote, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
-  if (d.perDay) for (const ln of wrap('Naponként: ' + d.perDay, R - L, 8).slice(0, 4)) { y -= 11; text(ln, L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
   // 2. munkálatok
   section('2. ELVÉGZETT KARBANTARTÁSI MUNKÁLATOK');
   const tableHead = (cols: { label: string; x: number; w: number }[]) => {
