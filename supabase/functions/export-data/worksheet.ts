@@ -1,10 +1,12 @@
 // Karbantartási munkalap (PDF) — az export-data funkció `mode: 'worksheet'` ága. Daniel papír-mintája
 // (2026-11-26, „KARBANTARTÁSI MUNKALAP — Munkavégzési és anyagfelhasználási nyilvántartás”) alapján, feladatonként
 // egy A4-es lap, a munkavállalók által az appban rögzített adatokból:
-//  munka kódja (+ SOS), dátum, munkavégző, munkaterület / cím, munka kezdése–befejezése (munkamenetek),
-//  elvégzett munkálatok (feladat címe, tételes bontás) és állapot, felhasznált anyagok (megnevezés, mennyiség,
-//  egység, ár). Megjegyzés NEM kerül a lapra (Daniel, 2026-12-07): a jegyzetek, a készre jelentés szövege és a
-//  „nem sikerült” indok belső infók — a 4. szakasz üres doboz. Egy feladatra PDF, több feladatra ZIP.
+//  munka kódja (+ SOS), dátum, munkavégző, munkaterület / cím, munka kezdése–befejezése (munkamenetek), elszámolt
+//  munkaóra, elvégzett munkálatok (feladat címe, tételes bontás) és állapot, felhasznált anyagok (megnevezés,
+//  mennyiség, egység, ár). Megjegyzés NEM kerül a lapra (Daniel, 2026-12-07): a jegyzetek, a készre jelentés szövege
+//  és a „nem sikerült” indok belső infók — a 4. szakasz üres doboz. Kiszállás (alkalom + melyik munkánál van
+//  felszámolva) és szerelőnkénti idősáv sem kerül a lapra (Daniel, 2026-12-16) — a kiszállást az elszámolás-Excel
+//  viszi. Egy feladatra PDF, több feladatra ZIP.
 
 import { PDFDocument, rgb, StandardFonts, PDFFont, PDFPage } from 'npm:pdf-lib@1.17.1';
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
@@ -149,7 +151,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const bossOf = new Map<string, string>((workers ?? []).filter((w: any) => w.contractor_id).map((w: any) => [w.id, w.contractor_id]));
   // Páros szabály (Daniel, 2026-12-06): ahol a vállalkozónak pontosan egy (élő) embere van — Leopold László ↔ Kerti Viktor —,
   // a kettő mindig együtt dolgozik: ha egy napon csak az egyikük rögzített munkaidőt a feladaton, a lapra a másik is ugyanazzal
-  // az idősávval kerül (virtuális menet: név, Naponként sáv, elszámolt óra), kiszállást viszont nem ad. Ugyanaz, mint tasks.ts partnerOf.
+  // az idősávval kerül (virtuális menet: név, elszámolt óra). Ugyanaz, mint tasks.ts partnerOf.
   const partnerOf = new Map<string, string>();
   {
     const crew = new Map<string, string[]>();
@@ -159,20 +161,6 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   const resaleOf = new Map<string, number>((pricing ?? []).map((p: any) => [p.material_id, Number(p.resale_net)]));
   const by = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows ?? []) m.set(r.task_id, [...(m.get(r.task_id) ?? []), r]); return m; };
   const assBy = by(assignees), sesBy = by(sessions), matBy = by(materials);
-  // a kiszállási díj naponta egyszer jár (munkavállaló × helyszín × nap): az aznap ott ELSŐKÉNT kezdett feladaté
-  // (ugyanaz a szabály, mint az elszámolásban — tasks.ts taskShares). Ehhez az érintett munkavállalók aznapi többi
-  // menete is kell (más feladatokon), hogy a 0 kiszállású lapra odaírhassuk, melyik feladatnál van felszámolva.
-  const sesWorkers = [...new Set((sessions ?? []).map((x: any) => x.worker_id as string))];
-  const sesMin = (sessions ?? []).reduce((m: string | null, x: any) => (m == null || x.started_at < m ? x.started_at : m), null as string | null);
-  const sesMax = (sessions ?? []).reduce((m: string | null, x: any) => (m == null || x.started_at > m ? x.started_at : m), null as string | null);
-  const otherSes: any[] = sesWorkers.length && sesMin && sesMax
-    ? (await fetchAll(() => supabase.from('work_sessions').select('id, task_id, worker_id, site_id, started_at, ended_at').is('deleted_at', null).not('ended_at', 'is', null).in('worker_id', sesWorkers)
-        .gte('started_at', new Date(new Date(sesMin).getTime() - 2 * 86400000).toISOString()).lte('started_at', new Date(new Date(sesMax).getTime() + 2 * 86400000).toISOString()))).filter((x: any) => x.task_id && !order.has(x.task_id))
-    : [];
-  const allSes: any[] = [...(sessions ?? []), ...otherSes];
-  const otherIds = [...new Set(otherSes.map((x: any) => x.task_id as string))];
-  const otherCode = new Map<string, string>();
-  for (let i = 0; i < otherIds.length; i += 200) for (const t of await fetchAll(() => supabase.from('worker_tasks').select('id, code').in('id', otherIds.slice(i, i + 200)))) otherCode.set(t.id, String(t.code || '').trim() || t.id.slice(0, 8));
   const list = workerId
     ? tasks.filter((t: any) => (assBy.get(t.id) ?? []).some((a: any) => a.worker_id === workerId) || (sesBy.get(t.id) ?? []).some((s: any) => s.worker_id === workerId))
     : tasks;
@@ -222,33 +210,8 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       } }
     // a lapon sincs tört óra: az Excelből jövő és a készre jelentéskor megadott szám is felfelé kerekítve (11,34 → 12)
     const hours = ov?.hours != null ? upH(ov.hours) : (declared.length ? declared.reduce((a: number, b: number) => a + upH(b), 0) : [...perWorkerDay.values()].reduce((a, h) => a + upH(h), 0));
-    // kiszállás: a javított Excelből (ott üres cella = 0 — az Excel az irányadó), különben a készre jelentéskor megadott szám,
-    // különben a mért munkaidőből: munkavállaló × helyszín × nap egyszer, ha ezen a feladaton kezdett aznap ott elsőként —
-    // a munkavállaló bér-oldali kiszállási díjától függetlenül (Daniel szabálya, 2026-12-06; ugyanaz, mint tasks.ts startedCallouts)
-    const declaredCallouts = ass.map((a: any) => (a.bill_callouts != null ? Number(a.bill_callouts) : null)).filter((x: number | null): x is number => x != null);
-    const sesCallouts = [...new Set(ses.filter((s: any) => !s.virtual).map((s: any) => `${s.worker_id}|${s.site_id ?? ''}|${budDay(s.started_at)}`))].filter((k) => {
-      const [w, siteK, day] = k.split('|');
-      const first = allSes.filter((x: any) => x.worker_id === w && String(x.site_id ?? '') === siteK && budDay(x.started_at) === day && x.task_id)
-        .sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
-      return first && first.task_id === t.id;
-    }).length;
-    const callouts = ov ? Number(ov.callouts ?? 0) : (declaredCallouts.length ? declaredCallouts.reduce((a: number, b: number) => a + b, 0) : sesCallouts);
-    // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás
-    // van; különben az app szabálya (az aznap ugyanott, ugyanattól a munkavállalótól elsőként kezdett feladat).
-    const bearers: string[] = []; let bearerFromXlsx = false;
-    if (!(callouts > 0)) {
-      const codeOf = (taskId: string) => { const lt = (tasks as any[]).find((x) => x.id === taskId); return lt ? String(lt.code || taskId.slice(0, 8)) : (otherCode.get(taskId) ?? ''); };
-      for (const s of ses) {
-        const day = budDay(s.started_at);
-        const sameDay = allSes.filter((x: any) => x.task_id !== t.id && x.worker_id === s.worker_id && x.site_id === s.site_id && budDay(x.started_at) === day);
-        const inXlsx = sameDay.filter((x: any) => Number(overrides.get(x.task_id)?.callouts ?? 0) > 0);
-        if (inXlsx.length) { bearerFromXlsx = true; for (const x of inXlsx) { const c = codeOf(x.task_id); if (c && !bearers.includes(c)) bearers.push(c); } continue; }
-        const mineFirst = ses.filter((x: any) => x.worker_id === s.worker_id && budDay(x.started_at) === day).map((x: any) => String(x.started_at)).sort()[0];
-        const earlier = sameDay.filter((x: any) => String(x.started_at) < mineFirst).sort((a: any, b: any) => String(a.started_at).localeCompare(String(b.started_at)))[0];
-        if (earlier) { const c = codeOf(earlier.task_id); if (c && !bearers.includes(c)) bearers.push(c); }
-      }
-    }
-    const calloutNote = bearers.length ? `A kiszállási díj a(z) ${bearers.join(', ')} munkánál van felszámolva (${bearerFromXlsx ? 'aznap ugyanott végzett munka, az elszámolás szerint' : 'aznap ugyanott előbb kezdett munka'}).` : '';
+    // kiszállás NEM kerül a lapra (Daniel, 2026-12-16): sem az alkalmak száma, sem az, hogy melyik munkánál van
+    // felszámolva — ezt az elszámolás-Excel „Kiszállás” sora viszi (az Excelből jövő ov.callouts itt nem kell)
     // munka vége: ha az Excel órája az irányadó és egy napos a munka, a kezdés + elszámolt óra (mint az Opteamus-munkalapokon)
     const start = ses.length ? ses[0].started_at : null;
     const endIso = ses.length ? (ov?.hours != null && days.length === 1 && hours > 0 ? new Date(new Date(start!).getTime() + hours * 3600000).toISOString() : ses[ses.length - 1].ended_at) : null;
@@ -267,7 +230,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       worker: sheetWorkerName || mechanics, mechanics,
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
-      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov ? '0 alkalom' : ''), calloutNote,
+      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '',
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {
         const qty = m.quantity != null && Number(m.quantity) > 0 ? Number(m.quantity) : 1;
@@ -283,7 +246,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
+interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -407,8 +370,8 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
   if (d.mechanics && d.mechanics !== d.worker) { y -= 22; field('Szerelő(k):', d.mechanics, L, R - L, y); }
   y -= 22; field('Munkaterület / Cím:', d.site, L, R - L, y);
   y -= 22; field('Munka kezdése:', d.start, L, 255, y); field('Munka befejezése:', d.end, L + 275, R - L - 275, y);
-  y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y); field('Kiszállás:', d.callouts, L + 275, R - L - 275, y);
-  if (d.calloutNote) { y -= 14; text(fit(d.calloutNote, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
+  // kiszállás nincs a lapon (Daniel, 2026-12-16) — csak az elszámolt munkaóra
+  y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y);
   // 2. munkálatok
   section('2. ELVÉGZETT KARBANTARTÁSI MUNKÁLATOK');
   const tableHead = (cols: { label: string; x: number; w: number }[]) => {
