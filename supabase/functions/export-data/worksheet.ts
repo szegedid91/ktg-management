@@ -4,9 +4,7 @@
 //  munka kódja (+ SOS), dátum, munkavégző, munkaterület / cím, munka kezdése–befejezése (munkamenetek),
 //  elvégzett munkálatok (feladat címe, tételes bontás) és állapot, felhasznált anyagok (megnevezés, mennyiség,
 //  egység, ár). Megjegyzés NEM kerül a lapra (Daniel, 2026-12-07): a jegyzetek, a készre jelentés szövege és a
-//  „nem sikerült” indok belső infók — a 4. szakasz üres doboz. A kiszállások száma („N alkalom”) és a szerelőnkénti
-//  idősáv sem kerül a lapra (Daniel, 2026-12-16) — a kiszállást az elszámolás-Excel viszi; a szürke magyarázó sor
-//  (melyik munkánál van felszámolva a kiszállási díj) marad. Egy feladatra PDF, több feladatra ZIP.
+//  „nem sikerült” indok belső infók — a 4. szakasz üres doboz. Egy feladatra PDF, több feladatra ZIP.
 
 import { PDFDocument, rgb, StandardFonts, PDFFont, PDFPage } from 'npm:pdf-lib@1.17.1';
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
@@ -235,7 +233,6 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       return first && first.task_id === t.id;
     }).length;
     const callouts = ov ? Number(ov.callouts ?? 0) : (declaredCallouts.length ? declaredCallouts.reduce((a: number, b: number) => a + b, 0) : sesCallouts);
-    // a kiszállások száma (callouts) csak ahhoz kell, hogy 0-nál a magyarázó sor megjelenjen — a lapra a szám maga nem kerül
     // 0 kiszállásnál az indok: melyik aznap ugyanott dolgozó feladat viseli a díjat. Excelből: amelyiknél az Excelben kiszállás
     // van; különben az app szabálya (az aznap ugyanott, ugyanattól a munkavállalótól elsőként kezdett feladat).
     const bearers: string[] = []; let bearerFromXlsx = false;
@@ -270,7 +267,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
       worker: sheetWorkerName || mechanics, mechanics,
       site: site ? `${site.name}${site.address ? ` — ${site.address}` : ''}` : '',
       start: start ? hm(start) : '', end: endIso ? hm(endIso) : '',
-      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', calloutNote,
+      hours: hours > 0 ? `${String(Math.round(hours * 100) / 100).replace('.', ',')} óra` : '', callouts: callouts > 0 ? `${callouts} alkalom` : (ses.length || ov ? '0 alkalom' : ''), calloutNote,
       works, state,
       mats: ov?.mats ?? mats.map((m: any) => {
         const qty = m.quantity != null && Number(m.quantity) > 0 ? Number(m.quantity) : 1;
@@ -286,7 +283,7 @@ export async function buildWorksheets(supabase: any, groups: WorksheetGroup[], w
   return docs;
 }
 
-interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; calloutNote: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
+interface SheetData { code: string; date: string; worker: string; mechanics: string; site: string; start: string; end: string; hours: string; callouts: string; calloutNote: string; works: string[]; state: string; mats: { name: string; qty: string; unit: string; price: string }[] }
 
 /** A (javított) elszámolás-Excel tömbjeinek kiolvasása: lapónként a munka sorszáma, a Munkaóra és Kiszállás mennyisége,
  *  a Kiszállás alatti anyag-sorok (megnevezés, mennyiség, egység, ár). A lap neve („47. hét”) a hét. */
@@ -410,8 +407,7 @@ function drawSheet(page: PDFPage, font: PDFFont, bold: PDFFont, d: SheetData) {
   if (d.mechanics && d.mechanics !== d.worker) { y -= 22; field('Szerelő(k):', d.mechanics, L, R - L, y); }
   y -= 22; field('Munkaterület / Cím:', d.site, L, R - L, y);
   y -= 22; field('Munka kezdése:', d.start, L, 255, y); field('Munka befejezése:', d.end, L + 275, R - L - 275, y);
-  // a kiszállások száma nincs a lapon (Daniel, 2026-12-16); a magyarázó sor (hol van felszámolva a díj) marad
-  y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y);
+  y -= 22; field('Elszámolt munkaóra:', d.hours, L, 255, y); field('Kiszállás:', d.callouts, L + 275, R - L - 275, y);
   if (d.calloutNote) { y -= 14; text(fit(d.calloutNote, R - L, 8), L, y, 8, font, rgb(0.35, 0.35, 0.35)); }
   // 2. munkálatok
   section('2. ELVÉGZETT KARBANTARTÁSI MUNKÁLATOK');
